@@ -3,6 +3,8 @@
  * x0 = LK's device tree. All memory is device memory until XNU turns its MMU on, so the C code
  * is built without SIMD and with strict alignment (build.sh).
  */
+#include "hakios_platform.h"        /* HAKIOS_SOC_GIC_VERSION: which CPU interface irq_entry talks to */
+
 .global _start
 .global jump_to_kernel
 .global chain_stub
@@ -278,7 +280,18 @@ irq_entry:
     stp     x0, x1, [sp, #0x00]
     stp     x2, x3, [sp, #0x10]
     stp     x4, x5, [sp, #0x20]
-    mrs     x0, ICC_IAR1_EL1
+#if HAKIOS_SOC_GIC_VERSION == 2
+    /* GICv2: the CPU interface is memory (gicc_base_for_irq, mtkloader.c). GICC_IAR has the
+     * interrupt in bits 9..0 and, for an SGI, the sender in 12..10; EOIR wants all of it back. */
+    adrp    x4, gicc_base_for_irq
+    ldr     x4, [x4, :lo12:gicc_base_for_irq]
+    ldr     w0, [x4, #0x0c]      /* GICC_IAR */
+    and     x5, x0, #0x3ff
+#define INTID x5
+#else
+    mrs     x0, ICC_IAR1_EL1     /* (GICv3: the INTID alone) */
+#define INTID x0
+#endif
     adrp    x1, irq_count
     add     x1, x1, :lo12:irq_count
     ldr     x2, [x1]
@@ -286,14 +299,19 @@ irq_entry:
     str     x2, [x1]
     adrp    x1, irq_intid
     add     x1, x1, :lo12:irq_intid
-    str     x0, [x1]
+    str     INTID, [x1]
     mov     x3, #2               /* IMASK: stop the timer asking */
     msr     cntv_ctl_el0, x3
     msr     cntp_ctl_el0, x3
     isb
-    cmp     x0, #1020
+    cmp     INTID, #1020
     b.hs    1f                   /* 1023 = spurious: nothing to end */
+#if HAKIOS_SOC_GIC_VERSION == 2
+    str     w0, [x4, #0x10]      /* GICC_EOIR */
+    dsb     sy
+#else
     msr     ICC_EOIR1_EL1, x0
+#endif
     isb
 1:  ldp     x0, x1, [sp, #0x00]
     ldp     x2, x3, [sp, #0x10]

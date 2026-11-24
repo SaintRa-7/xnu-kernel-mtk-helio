@@ -75,6 +75,50 @@ _Static_assert(XNU_CORES >= 1 && XNU_CORES <= HAKIOS_SOC_CORES - 1, "one core at
  */
 static const uint8_t core_order[HAKIOS_LOADER_CORE_ORDER_COUNT] = HAKIOS_LOADER_CORE_ORDER;
 #define WATCH_CORE          core_order[XNU_CORES]
+
+/*
+ * A core's MPIDR (what PSCI and the kernel's /cpus "reg" name it by), from its number: either the
+ * SoC file's core_shift (MediaTek: 0x000, 0x100 ...) or its mpidr list, in the order of /cpus, for a
+ * chip whose cores are numbered any other way (Exynos 7904: 0x100 ... 0x201, then 0x000, 0x001).
+ */
+#ifdef HAKIOS_SOC_MPIDR
+static const uint32_t core_mpidr[HAKIOS_SOC_MPIDR_COUNT] = HAKIOS_SOC_MPIDR;
+_Static_assert(HAKIOS_SOC_MPIDR_COUNT == HAKIOS_SOC_CORES, "soc: one mpidr a core");
+#define CORE_MPIDR(core)    core_mpidr[(core)]
+#else
+#define CORE_MPIDR(core)    ((uint32_t)(core) << HAKIOS_SOC_CORE_SHIFT)
+#endif
+
+/*
+ * The interrupt controller, as the SoC file says (gic = "v3" or "v2"). What differs:
+ *   GICv3: the CPU interface is system registers (ICC_*_EL1); a core's SGIs and PPIs live in its
+ *          redistributor's SGI page (gic_redist + 0x10000).
+ *   GICv2 (GIC-400, Exynos 7904): the CPU interface is memory (gic_cpu: GICC_*), and the SGIs and
+ *          PPIs are banked per core in the distributor itself (GICD offsets 0x080.. for interrupt 0..31).
+ *          This code runs non-secure: IGROUPR reads as zero and its writes are ignored, so the
+ *          group is whatever the secure firmware chose (non-secure, or nothing reaches us at all).
+ * The loader only sets up, probes and reports; the kernel needs its own GICv2 driver (the a5xelte
+ * patches 0086 and 0114 of kingdotlol/hackios-xnu-kernel are one for a single core).
+ */
+#if HAKIOS_SOC_GIC_VERSION == 2
+#define GIC_PPI_BASE        HAKIOS_SOC_GIC_DIST                 /* banked SGI/PPI registers */
+#define GICC_BASE           HAKIOS_SOC_GIC_CPU
+#define GICC_CTLR           0x000
+#define GICC_PMR            0x004
+#define GICC_BPR            0x008
+#define GICC_IAR            0x00c
+#define GICC_EOIR           0x010
+#define GICC_RPR            0x014
+#define GICC_HPPIR          0x018
+#define GICC_APR0           0x0d0
+#define GICC_CTLR_EOIMODENS (1u << 9)                           /* the non-secure view's EOImode */
+/* for start.S's IRQ handler, which cannot use the header's 0x...ULL constants */
+const uint64_t gicc_base_for_irq = GICC_BASE;
+#elif HAKIOS_SOC_GIC_VERSION == 3
+#define GIC_PPI_BASE        (HAKIOS_SOC_GIC_REDIST + 0x10000)   /* this core's redistributor, SGI page */
+#else
+#error "soc: gic is \"v3\" or \"v2\""
+#endif
 /* Checkpoint for XNU to return at (osfmk/arm/arm_init.c LOADER_CHECKPOINT), 0 = none. */
 #ifndef XNU_CHECKPOINT
 #define XNU_CHECKPOINT      0
@@ -999,7 +1043,7 @@ static uint32_t build_device_tree(uint64_t dt_pa, uint64_t rd_pa, uint64_t rd_si
 		dt_begin(&w, name);
 		dt_prop_str(&w, "device_type", "cpu");
 		dt_prop_str(&w, "state", i == 0 ? "running" : "waiting");
-		dt_prop_u32(&w, "reg", (uint32_t)(core << 8));
+		dt_prop_u32(&w, "reg", CORE_MPIDR(core));
 		dt_prop_u32(&w, "cpu-id", (uint32_t)i);
 		dt_prop_u64(&w, "timebase-frequency", cntfrq);
 		dt_prop_u64(&w, "fixed-frequency", cntfrq);
@@ -1023,8 +1067,14 @@ static uint32_t build_device_tree(uint64_t dt_pa, uint64_t rd_pa, uint64_t rd_si
 
 	dt_begin(&w, "gic");
 	dt_prop_str(&w, "device_type", "interrupt-controller");
+#if HAKIOS_SOC_GIC_VERSION == 2
+	/* GIC-400: the distributor (4 KB) and the CPU interface (8 KB), as /arm-io/gic's reg 0 and 1 */
+	dt_prop_str(&w, "compatible", "arm,gic-400");
+	uint64_t gic_reg[4] = { HAKIOS_SOC_GIC_DIST - HAKIOS_SOC_IO_BASE, 0x1000, HAKIOS_SOC_GIC_CPU - HAKIOS_SOC_IO_BASE, 0x2000 };
+#else
 	dt_prop_str(&w, "compatible", "arm,gic-v3");
 	uint64_t gic_reg[4] = { HAKIOS_SOC_GIC_DIST - HAKIOS_SOC_IO_BASE, 0x10000, HAKIOS_SOC_GIC_REDIST - HAKIOS_SOC_IO_BASE, 0x100000 };
+#endif
 	dt_prop(&w, "reg", gic_reg, sizeof(gic_reg));
 	dt_end(&w);
 
@@ -1684,58 +1734,117 @@ static void rescue_log(void)
  * never arrives: the kernel idles for ever waiting for a root device that no timeout ever wakes.
  * Set up the GIC as XNU does, arm each timer in turn and see which one is taken.
  */
-#define GICD_BASE   HAKIOS_SOC_GIC_DIST
-#define GICR_SGI    (HAKIOS_SOC_GIC_REDIST + 0x10000)
+/*
+ * The CPU interface's EOImode: with it set, an end-of-interrupt write only drops the running
+ * priority and the interrupt stays *active* until a separate deactivate (ICC_DIR_EL1, GICC_DIR).
+ * XNU writes only EOIR, so with EOImode set it takes one timer interrupt and never sees another.
+ *   GICv3: ICC_CTLR_EL1 bit 1 (what ATF/GenieZone leaves set on the MediaTek board).
+ *   GICv2: GICC_CTLR bit 9, EOImodeNS, in the non-secure view this code has.
+ */
+static uint64_t gic_cpu_ctlr(void)
+{
+	uint64_t ctlr;
+#if HAKIOS_SOC_GIC_VERSION == 2
+	ctlr = rd32(GICC_BASE + GICC_CTLR);
+#else
+	__asm__ volatile("mrs %0, ICC_CTLR_EL1" : "=r"(ctlr));
+#endif
+	return ctlr;
+}
+
+#if HAKIOS_SOC_GIC_VERSION == 2
+#define GIC_EOIMODE_BIT     GICC_CTLR_EOIMODENS
+#define GIC_CTLR_NAME       "GICC_CTLR "
+#else
+#define GIC_EOIMODE_BIT     2ULL
+#define GIC_CTLR_NAME       "ICC_CTLR_EL1 "
+#endif
+
+static void gic_clear_eoimode(void)
+{
+#if HAKIOS_SOC_GIC_VERSION == 2
+	wr32(GICC_BASE + GICC_CTLR, rd32(GICC_BASE + GICC_CTLR) & ~GICC_CTLR_EOIMODENS);
+	__asm__ volatile("dsb sy; isb");
+#else
+	uint64_t ctlr = gic_cpu_ctlr();
+	__asm__ volatile("msr ICC_CTLR_EL1, %0; isb" : : "r"(ctlr & ~2ULL));
+#endif
+}
 
 #if TIMER_PROBE
+static uint64_t gic_probe_saved_ctlr;
+
 static void gic_cpu_prepare(void)
 {
-	uint64_t sre, ctlr;
+	uint64_t ctlr = gic_cpu_ctlr();
 
-	/*
-	 * ICC_CTLR_EL1.EOImode: with it set, ICC_EOIR1_EL1 only drops the priority and the
-	 * interrupt stays active until ICC_DIR_EL1 -- and XNU never writes that, so its first
-	 * timer interrupt would also be its last. Clear it for whoever runs on this core next.
-	 */
-	__asm__ volatile("mrs %0, ICC_CTLR_EL1" : "=r"(ctlr));
-	out("  ICC_CTLR_EL1 ");
+	gic_probe_saved_ctlr = ctlr;
+	out("  " GIC_CTLR_NAME);
 	out_hex(ctlr);
-	out(ctlr & 2 ? " (EOImode=1: EOI does not deactivate)" : " (EOImode=0)");
-	__asm__ volatile("msr ICC_CTLR_EL1, %0; isb" : : "r"(ctlr & ~2ULL));
-	__asm__ volatile("mrs %0, ICC_CTLR_EL1" : "=r"(ctlr));
+	out(ctlr & GIC_EOIMODE_BIT ? " (EOImode=1: EOI does not deactivate)" : " (EOImode=0)");
+	gic_clear_eoimode();
 	out(" -> ");
-	out_hex(ctlr);
+	out_hex(gic_cpu_ctlr());
 	out("\n");
 
+#if HAKIOS_SOC_GIC_VERSION == 2
+	/* What XNU's GICv2 driver will do (a5xelte 0086): all priorities, no grouping, interface and
+	 * distributor on for group 1 (bit 0 of either, in the non-secure view). */
+	wr32(GICC_BASE + GICC_APR0, 0);
+	wr32(GICC_BASE + GICC_PMR, 0xff);
+	wr32(GICC_BASE + GICC_BPR, 0);
+	wr32(GICC_BASE + GICC_CTLR, rd32(GICC_BASE + GICC_CTLR) | 1u);
+	out("  GICD_CTLR ");
+	out_hex(rd32(HAKIOS_SOC_GIC_DIST + 0x000));
+	if (!(rd32(HAKIOS_SOC_GIC_DIST + 0x000) & 1u)) {
+		wr32(HAKIOS_SOC_GIC_DIST + 0x000, rd32(HAKIOS_SOC_GIC_DIST + 0x000) | 1u);
+		out(" (was off) -> ");
+		out_hex(rd32(HAKIOS_SOC_GIC_DIST + 0x000));
+	}
+	out(", GICC_PMR ");
+	out_hex(rd32(GICC_BASE + GICC_PMR));
+	out("\n");
+	__asm__ volatile("dsb sy; isb");
+#else
+	uint64_t sre;
 	__asm__ volatile("mrs %0, ICC_SRE_EL1" : "=r"(sre));
 	__asm__ volatile("msr ICC_SRE_EL1, %0; isb" : : "r"(sre | 1));
 	__asm__ volatile("msr ICC_AP1R0_EL1, xzr");
 	__asm__ volatile("msr ICC_PMR_EL1, %0" : : "r"(0xffUL));
 	__asm__ volatile("msr ICC_BPR1_EL1, xzr");
 	__asm__ volatile("msr ICC_IGRPEN1_EL1, %0; isb" : : "r"(1UL));
+#endif
+}
+
+/* the CPU interface as the probe found it (EOImode stays cleared), so nothing of ours is left */
+static void gic_cpu_unprepare(void)
+{
+#if HAKIOS_SOC_GIC_VERSION == 2
+	wr32(GICC_BASE + GICC_APR0, 0);
+	wr32(GICC_BASE + GICC_CTLR, (uint32_t)gic_probe_saved_ctlr & ~GICC_CTLR_EOIMODENS);
+	__asm__ volatile("dsb sy; isb");
+#else
+	(void)gic_probe_saved_ctlr;
+	__asm__ volatile("msr ICC_IGRPEN1_EL1, xzr; msr ICC_AP1R0_EL1, xzr; isb");
+#endif
 }
 #endif
 
 /*
- * EOImode (ICC_CTLR_EL1 bit 1) is what ATF/GenieZone leaves set on this board: ICC_EOIR1_EL1
- * then only drops the running priority, and the interrupt stays *active* until a write to
- * ICC_DIR_EL1. XNU writes only EOIR, so with EOImode set it takes one timer interrupt and never
- * sees another: it idles for ever, waiting for timeouts that do not come. Clear it here, on the
- * core the kernel is about to run on.
+ * EOImode is what the firmware below may leave set (ATF/GenieZone did on the MediaTek board; on
+ * the Exynos it is to be seen). Clear it here, on the core the kernel is about to run on.
  */
 static void gic_fix_eoimode(void)
 {
-	uint64_t ctlr;
+	uint64_t ctlr = gic_cpu_ctlr();
 
-	__asm__ volatile("mrs %0, ICC_CTLR_EL1" : "=r"(ctlr));
-	out("ICC_CTLR_EL1 ");
+	out(GIC_CTLR_NAME);
 	out_hex(ctlr);
-	out(ctlr & 2 ? " (EOImode set: clearing)" : " (EOImode clear)");
-	if (ctlr & 2) {
-		__asm__ volatile("msr ICC_CTLR_EL1, %0; isb" : : "r"(ctlr & ~2ULL));
-		__asm__ volatile("mrs %0, ICC_CTLR_EL1" : "=r"(ctlr));
+	out(ctlr & GIC_EOIMODE_BIT ? " (EOImode set: clearing)" : " (EOImode clear)");
+	if (ctlr & GIC_EOIMODE_BIT) {
+		gic_clear_eoimode();
 		out(" -> ");
-		out_hex(ctlr);
+		out_hex(gic_cpu_ctlr());
 	}
 	out("\n");
 }
@@ -1746,13 +1855,15 @@ static int timer_try(int ppi, int virt)
 	uint64_t f = dbg_freq(), now, grp;
 	uint32_t before;
 
-	/* Group 1 NS, default priority, enabled: the same as XNU's gic_v3_irq_cpu_init(). */
-	wr32(GICR_SGI + 0x080, rd32(GICR_SGI + 0x080) | (1u << ppi));
-	wr32(GICR_SGI + 0xd00, rd32(GICR_SGI + 0xd00) & ~(1u << ppi));
-	*(volatile uint8_t *)(GICR_SGI + 0x400 + ppi) = 0xa0;
-	wr32(GICR_SGI + 0x100, 1u << ppi);
-	grp = rd32(GICR_SGI + 0x080);
-	wr32(GICR_SGI + 0x380, 1u << ppi); /* nothing of an earlier try left active */
+	/* Group 1 NS, default priority, enabled: the same as XNU's GIC setup for its timer. */
+#if HAKIOS_SOC_GIC_VERSION == 3
+	wr32(GIC_PPI_BASE + 0x080, rd32(GIC_PPI_BASE + 0x080) | (1u << ppi));
+	wr32(GIC_PPI_BASE + 0xd00, rd32(GIC_PPI_BASE + 0xd00) & ~(1u << ppi));
+#endif /* (GICv2, non-secure: the group registers are the firmware's; IGRPMODR does not exist) */
+	*(volatile uint8_t *)(GIC_PPI_BASE + 0x400 + ppi) = 0xa0;
+	wr32(GIC_PPI_BASE + 0x100, 1u << ppi);
+	grp = rd32(GIC_PPI_BASE + 0x080);
+	wr32(GIC_PPI_BASE + 0x380, 1u << ppi); /* nothing of an earlier try left active */
 	irq_count = 0;
 	irq_intid = 0;
 
@@ -1763,20 +1874,24 @@ static int timer_try(int ppi, int virt)
 	} else {
 		__asm__ volatile("msr cntp_cval_el0, %0; msr cntp_ctl_el0, %1; isb" : : "r"(now + f / 10), "r"(1UL));
 	}
-	before = rd32(GICR_SGI + 0x200);
+	before = rd32(GIC_PPI_BASE + 0x200);
 	irq_wait(now + f / 2);
 
 	out(virt ? "  virtual timer  PPI " : "  physical timer PPI ");
 	out_dec((uint64_t)ppi);
 	out(": IGROUPR0 ");
 	out_hex(grp);
+#if HAKIOS_SOC_GIC_VERSION == 2
+	out(" (non-secure view: always reads 0)");
+#else
 	out(grp & (1u << ppi) ? " (group 1)" : " (GROUP 0: not ours)");
+#endif
 	out(", ISPENDR0 ");
 	out_hex(before);
 	out("->");
-	out_hex(rd32(GICR_SGI + 0x200));
+	out_hex(rd32(GIC_PPI_BASE + 0x200));
 	out(", ISACTIVER0 after EOI ");
-	out_hex(rd32(GICR_SGI + 0x300));
+	out_hex(rd32(GIC_PPI_BASE + 0x300));
 	out(", irqs ");
 	out_dec(irq_count);
 	if (irq_count) {
@@ -1784,16 +1899,16 @@ static int timer_try(int ppi, int virt)
 		out_dec(irq_intid);
 	}
 	out(", ISACTIVER0 ");
-	out_hex(rd32(GICR_SGI + 0x300));
+	out_hex(rd32(GIC_PPI_BASE + 0x300));
 	out("\n");
 	if (irq_count == 1) {
 		goto again;     /* a second one proves the first was deactivated */
 	}
 	__asm__ volatile("msr cntv_ctl_el0, %0; msr cntp_ctl_el0, %0; isb" : : "r"(2UL));
 	/* Leave this PPI as XNU must find it: disabled, not pending, not active. */
-	wr32(GICR_SGI + 0x180, 1u << ppi); /* ICENABLER0 */
-	wr32(GICR_SGI + 0x280, 1u << ppi); /* ICPENDR0   */
-	wr32(GICR_SGI + 0x380, 1u << ppi); /* ICACTIVER0 */
+	wr32(GIC_PPI_BASE + 0x180, 1u << ppi); /* ICENABLER0 */
+	wr32(GIC_PPI_BASE + 0x280, 1u << ppi); /* ICPENDR0   */
+	wr32(GIC_PPI_BASE + 0x380, 1u << ppi); /* ICACTIVER0 */
 	__asm__ volatile("dsb sy; isb");
 	return irq_count != 0;
 }
@@ -1804,14 +1919,13 @@ static void timer_probe(void)
 	gic_cpu_prepare();
 	timer_try(27, 1);
 	timer_try(30, 0);
-	/* and the CPU interface as it was, so nothing of ours is left in it */
-	__asm__ volatile("msr ICC_IGRPEN1_EL1, xzr; msr ICC_AP1R0_EL1, xzr; isb");
-	out("  GICR after cleanup: ISENABLER0 ");
-	out_hex(rd32(GICR_SGI + 0x100));
+	gic_cpu_unprepare();
+	out(HAKIOS_SOC_GIC_VERSION == 2 ? "  GICD (banked) after cleanup: ISENABLER0 " : "  GICR after cleanup: ISENABLER0 ");
+	out_hex(rd32(GIC_PPI_BASE + 0x100));
 	out(" ISPENDR0 ");
-	out_hex(rd32(GICR_SGI + 0x200));
+	out_hex(rd32(GIC_PPI_BASE + 0x200));
 	out(" ISACTIVER0 ");
-	out_hex(rd32(GICR_SGI + 0x300));
+	out_hex(rd32(GIC_PPI_BASE + 0x300));
 	out("\n");
 }
 #endif /* TIMER_PROBE */
@@ -1928,11 +2042,41 @@ void watcher_main(void)
 	 * the timer and the CPU interface refused it, nothing pending means no timer at all.
 	 */
 	{
-		const uint64_t gicd = HAKIOS_SOC_GIC_DIST, gicr = HAKIOS_SOC_GIC_REDIST, sgi = gicr + 0x10000;
+		const uint64_t gicd = HAKIOS_SOC_GIC_DIST;
 		dbg_puts("GICD_CTLR ");
 		dbg_hex(rd32(gicd + 0x000), 8);
 		dbg_puts(" TYPER ");
 		dbg_hex(rd32(gicd + 0x004), 8);
+#if HAKIOS_SOC_GIC_VERSION == 2
+		/*
+		 * GICv2: the watcher runs on another core, and the SGI/PPI registers are banked per core,
+		 * so what it reads below are *its own* core's. The CPU interface likewise. What they show
+		 * is whether the GIC is on at all, its priorities and the shared interrupts' state.
+		 */
+		const uint64_t gicc = GICC_BASE;
+		dbg_puts("\nGICC_CTLR ");
+		dbg_hex(rd32(gicc + GICC_CTLR), 8);
+		dbg_puts(" PMR ");
+		dbg_hex(rd32(gicc + GICC_PMR), 8);
+		dbg_puts(" RPR ");
+		dbg_hex(rd32(gicc + GICC_RPR), 8);
+		dbg_puts(" HPPIR ");
+		dbg_hex(rd32(gicc + GICC_HPPIR), 8);
+		dbg_puts("\nGICD (this core's bank): ISENABLER0 ");
+		dbg_hex(rd32(gicd + 0x100), 8);
+		dbg_puts(" ISPENDR0 ");
+		dbg_hex(rd32(gicd + 0x200), 8);
+		dbg_puts(" ISACTIVER0 ");
+		dbg_hex(rd32(gicd + 0x300), 8);
+		dbg_puts("\n          IPRIORITY27 ");
+		dbg_hex(*(volatile uint8_t *)(gicd + 0x400 + 27), 2);
+		dbg_puts(" ICFGR1 ");
+		dbg_hex(rd32(gicd + 0xc04), 8);
+		dbg_puts(" ITARGETSR27 ");
+		dbg_hex(*(volatile uint8_t *)(gicd + 0x800 + 27), 2);
+		dbg_puts("\n");
+#else
+		const uint64_t gicr = HAKIOS_SOC_GIC_REDIST, sgi = gicr + 0x10000;
 		dbg_puts("\nGICR_CTLR ");
 		dbg_hex(rd32(gicr + 0x000), 8);
 		dbg_puts(" WAKER ");
@@ -1956,6 +2100,7 @@ void watcher_main(void)
 		dbg_puts(" ICFGR1 ");
 		dbg_hex(rd32(sgi + 0xc04), 8);
 		dbg_puts("\n");
+#endif
 	}
 	if (xsyms.gic_unhandled_count) {
 		dbg_puts("kernel: gic_unhandled_count ");
@@ -2007,7 +2152,7 @@ static void watcher_start(void)
 		return;
 	}
 	watcher_started = 0;
-	int64_t r = psci_cpu_on((uint64_t)WATCH_CORE << 8, (uint64_t)watcher_entry, 0);
+	int64_t r = psci_cpu_on((uint64_t)CORE_MPIDR(WATCH_CORE), (uint64_t)watcher_entry, 0);
 	out("watcher on cpu");
 	out_dec(WATCH_CORE);
 	out(": PSCI CPU_ON ");
@@ -2335,6 +2480,16 @@ static void __attribute__((noreturn)) run_xnu(void)
 	 * which wants to be zero anyway). What is given up is BPR1 = 0, the preemption grouping,
 	 * which keeps its reset value -- a small thing beside a core whose timer never fires again.
 	 */
+#if HAKIOS_SOC_GIC_VERSION == 2
+	/*
+	 * A GICv2 has no ICC_* registers to patch: EOImode is GICC_CTLR's, which gic_fix_eoimode() clears
+	 * for the boot core. The other cores' GICC_CTLR is the kernel's GICv2 driver's to clear, in its
+	 * per-core setup -- that driver is not in this kernel yet (see the comment at the top).
+	 */
+	if (s.gic_cpu_init) {
+		out("gic_v3_irq_cpu_init is in this kernel, but the board has a GICv2: its interrupts will not be taken\n");
+	}
+#else
 	if (s.gic_cpu_init) {
 		volatile uint32_t *at = (volatile uint32_t *)kva_to_pa(s.gic_cpu_init);
 		int done = 0;
@@ -2348,6 +2503,7 @@ static void __attribute__((noreturn)) run_xnu(void)
 		out(done ? "gic_v3_irq_cpu_init: every core clears EOImode\n" :
 		    "gic_v3_irq_cpu_init: the BPR1 write is not where it was -- EOImode stays set\n");
 	}
+#endif
 
 	/* Have XNU come back here on a panic or an early exception. */
 	if (s.stub_slot) {
