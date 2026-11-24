@@ -284,9 +284,9 @@ wdt = struct.unpack('<3I', open(f'{w}/afterwdt.wdt', 'rb').read())
 check("after the watchdog's reset: said so, no question, no payload read", "The last reset was the watchdog's" in log and
       'whatever the keys say' in log and 'Hold VOLUME DOWN' not in log and 'payload' not in log)
 check(f'... Android started, at sboot\'s address ({where:#x}), the watchdog untouched', magic == 0x0a0d401d0a0d401d and where == load and wdt[0] == 0xff21)
-shown = log.split('its end:\n', 1)[-1].split('\n')[:8]
+shown = log.split('kept from the boot before: ', 1)[-1].split('\n')[1:9]
 want = [f'line {i} of the boot before' for i in range(6, 13)] + ['XNU: the last words']
-check('the kept log: its size and its last 8 lines', 'kept from the boot before (' + str(len(''.join(f'line {i} of the boot before\n' for i in range(1, 13)) + 'XNU: the last words')) + ' bytes)' in log and shown == want)
+check('the kept log: its size and its last 8 lines', 'kept from the boot before: ' + str(len(''.join(f'line {i} of the boot before\n' for i in range(1, 13)) + 'XNU: the last words')) + ' bytes\n' in log and shown == want)
 check('... then cleared, so that it is shown once', open(f'{w}/afterwdt.prev', 'rb').read()[:8] == bytes(8))
 print('emutest_xnu: ALL OK' if ok else 'emutest_xnu: FAILED')
 sys.exit(0 if ok else 1)

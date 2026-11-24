@@ -5,8 +5,9 @@
  * that XNU is told isn't its own (xnu.h XNU_KEPT; the first half is XNU's panic log, "pram"). At the
  * next boot, if the header and the sum are right, sboot shows that log's last lines and clears it.
  *
- * Whether the A40's RAM keeps it across the watchdog's reset is what the phone test finds out. Android
- * uses this memory too, so a log is only there right after a reset that came before Android started.
+ * The A40's RAM keeps it across the watchdog's reset (2026-11-24: 2188 bytes, the sum right, the last
+ * line the one written just before the reset). Android uses this memory too, so a log is only there
+ * right after a reset that came before Android started.
  *
  *   +0x00  "SBOOTPRV"
  *   +0x08  u32 length of the text, u32 its sum (h = h * 31 + byte, from 0)
@@ -69,10 +70,10 @@ static void prevlog_show(struct con *k)
 		}
 		from--;
 	}
-	line(k, YELLOW, "kept from the boot before (");
-	k->colour = YELLOW;
+	k->colour = YELLOW;                       /* (at most 45 characters: the A40's screen) */
+	puts_(k, "kept from the boot before: ");
 	dec(k, n);
-	puts_(k, " bytes), its end:\n");
+	puts_(k, " bytes\n");
 	k->colour = GREY;
 	for (uint32_t i = from; i < n; i++) {
 		putc_(k, (char)rd8(text + i));

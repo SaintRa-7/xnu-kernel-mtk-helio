@@ -121,8 +121,9 @@ the next boot, if the header and sum are right, sboot shows the log's last 8 lin
 it, so it's shown once. A damaged one is said and cleared. The hang-test build saves it every second
 while it waits, so the lines kept are the last ones before the reset.
 
-**Whether the A40's RAM keeps it across the watchdog's reset** is what the phone test shows. If it
-does, the same place can carry XNU's own panic log back to sboot. Android uses this memory too, so a
+**The A40's RAM keeps it across the watchdog's reset** (2026-11-24, the hang-test build): the boot
+after the reset showed 2188 bytes kept, the sum right, its last line `19 s, WTCNT 0xcca`, the one
+written just before the reset. So the same place can carry XNU's own panic log back to sboot. Android uses this memory too, so a
 log is there only after a reset that came before Android started.
 
 Tested in QEMU (`emutest_xnu.sh`): the log kept before the jump equals the screen's text byte for
@@ -152,6 +153,6 @@ Build-time choices: `SBOOT_COUNTDOWN_MS` (a longer countdown, to photograph the 
 ## Next
 
 1. **On the phone:** a payload in a partition the owner chooses, and a real XNU, which needs the kernel build (`kernel/build.sh`, iPhoneOS 16.5 SDK).
-2. **A log that survives a reset** (`prevlog.h`): on the phone, does the RAM keep it across the
-   watchdog's reset? If not: the A40's `seclog` (`0xC0000000`) or the `sec_debug` buffers.
+2. **XNU's own log through the kept RAM:** its panic log (pram) and its early console, shown by
+   sboot after the watchdog's reset.
 3. **XNU feeding the watchdog** once it runs, so that only a hang resets the phone.
