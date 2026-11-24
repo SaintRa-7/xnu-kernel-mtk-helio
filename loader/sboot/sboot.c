@@ -344,16 +344,31 @@ static void show_tree(struct con *k, uint64_t dtb)
 
 /* ---- the eMMC ---- */
 
-static void size_text(struct con *k, uint64_t blocks)
+/* a partition's size in at most 5 characters: "4096K", "4920M", "51G"; its length */
+static unsigned size_str(char *out, uint64_t blocks)
 {
-	uint64_t kb = blocks / 2;
-	if (kb >= 10240) {
-		dec(k, kb >> 10);
-		putc_(k, 'M');
-	} else {
-		dec(k, kb);
-		putc_(k, 'K');
+	uint64_t v = blocks / 2;            /* KB */
+	char unit = 'K';
+	if (v >= 10000) {
+		v >>= 10;
+		unit = 'M';
 	}
+	if (v >= 10000) {
+		v >>= 10;
+		unit = 'G';
+	}
+	char digits[8];
+	unsigned n = 0, len = 0;
+	do {
+		digits[n++] = (char)('0' + v % 10);
+		v /= 10;
+	} while (v && n < 5);
+	while (n) {
+		out[len++] = digits[--n];
+	}
+	out[len++] = unit;
+	out[len] = 0;
+	return len;
 }
 
 /* A disk: one 512-byte block at a time. The eMMC on a phone; in the QEMU build, a disk image in RAM. */
@@ -434,28 +449,26 @@ static int storage_open(struct con *k, struct mmc *m, struct blk *disk, struct g
 	puts_(k, "GPT: ");
 	dec(k, g->count);
 	puts_(k, " partitions, CRCs right\n");
-	/* three a line: "name      size  " */
+	/* three a line, each exactly 15 characters: the name in 8, the size right-aligned in 6 (at most 5
+	 * of them used: a space always before it), a space (the A40's panel has 45 columns; the first
+	 * layout ran its columns together there: "cache 400Momr") */
 	for (uint32_t i = 0; i < g->count; i++) {
 		const char *n = g->part[i].name;
-		unsigned used = 0;
-		puts_(k, i % 3 == 0 ? " " : "");
-		while (n[used] && used < 9) {
+		char size[8];
+		unsigned used = 0, len = size_str(size, g->part[i].last - g->part[i].first + 1);
+		while (n[used] && used < 8) {
 			putc_(k, n[used++]);
 		}
-		while (used++ < 10) {
+		while (used++ < 8) {
+			putc_(k, ' ');
+		}
+		for (unsigned pad = len; pad < 6; pad++) {
 			putc_(k, ' ');
 		}
 		k->colour = GREY;
-		size_text(k, g->part[i].last - g->part[i].first + 1);
+		puts_(k, size);
 		k->colour = WHITE;
-		if (i % 3 == 2 || i + 1 == g->count) {
-			putc_(k, '\n');
-		} else {
-			/* to the next column: 15 characters each */
-			while (k->col % 15 != 0) {
-				putc_(k, ' ');
-			}
-		}
+		putc_(k, i % 3 == 2 || i + 1 == g->count ? '\n' : ' ');
 	}
 	const struct gpt_part *boot = gpt_find(g, "boot");
 	if (!boot) {
