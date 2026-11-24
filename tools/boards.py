@@ -62,9 +62,11 @@ ALIST = ('addresses',)
 # key: (kind, required)
 SOC_SCHEMA = {
     '': {'name': (S, True), 'description': (S, True)},
-    'platform': {'io_base': (A, True), 'io_size': (A, True), 'gic_dist': (A, True), 'gic_redist': (A, True),
-                 'uart0': (A, True), 'cores': (D, True), 'core_shift': (D, True), 'big_cores': (LIST, True),
-                 'psci': (('smc', 'hvc'), True), 'debug_core0': (A, False)},
+    # gic_redist (GICv3) or gic_cpu (GICv2), and core_shift or mpidr: one of each pair, said in load()
+    'platform': {'io_base': (A, True), 'io_size': (A, True), 'gic': (('v3', 'v2'), False), 'gic_dist': (A, True),
+                 'gic_redist': (A, False), 'gic_cpu': (A, False),
+                 'uart0': (A, True), 'cores': (D, True), 'core_shift': (D, False), 'mpidr': (LIST, False),
+                 'big_cores': (LIST, True), 'psci': (('smc', 'hvc'), True), 'debug_core0': (A, False)},
     'blocks': {key: (A, False) for key in (
         'topckgen', 'infracfg_ao', 'gpio', 'spm', 'toprgu', 'apmixed', 'pwrap', 'keypad', 'scp_sram', 'scp_cfg',
         'scp_clkctrl', 'ap_dma_btif_tx', 'i2c2', 'btif', 'i2c4', 'spi2', 'msdc0', 'msdc1', 'mipi_rx', 'mfgcfg',
@@ -254,6 +256,35 @@ def check_file(path, data, schema, problems):
             check_table(f'{rel} [{section}]', value, schema[section], problems)
 
 
+def check_gic_and_cores(where, platform, problems):
+    """The pairs of [platform] the schema cannot say alone: which GIC, and how the cores are numbered."""
+    gic = platform.get('gic', 'v3')
+    needed, refused = ('gic_redist', 'gic_cpu') if gic == 'v3' else ('gic_cpu', 'gic_redist')
+    if needed not in platform:
+        problems.add(where, f'"{needed}" is missing: a GIC{gic} has one' +
+                     (' (the redistributor: reg, second entry)' if gic == 'v3' else ' (the CPU interface: reg, second entry)'))
+    if refused in platform:
+        problems.add(where, f'{refused}: a GIC{gic} has none' + (' (set gic = "v2" for a GIC-400)' if gic == 'v3' else ''))
+    for key in ('gic_dist', needed):
+        address = platform.get(key)
+        if type(address) is int and not platform['io_base'] <= address < platform['io_base'] + platform['io_size']:
+            problems.add(where, f'{key} = {address:#x} is outside the window ({platform["io_base"]:#x} + {platform["io_size"]:#x})')
+    shift, mpidr = 'core_shift' in platform, 'mpidr' in platform
+    if shift == mpidr:
+        problems.add(where, 'one of core_shift (cores numbered core << shift) and mpidr (each core\'s MPIDR, '
+                     'in the order of /cpus) ' + ('is needed' if not shift else 'and not both'))
+    elif mpidr:
+        values = platform['mpidr']
+        if not isinstance(values, list) or any(type(v) is not int for v in values):
+            problems.add(where, 'mpidr: a list of numbers, one a core')
+        elif len(values) != platform['cores']:
+            problems.add(where, f'mpidr: {len(values)} values for {platform["cores"]} cores')
+        elif len(set(values)) != len(values):
+            problems.add(where, 'mpidr: a core is there twice')
+        elif any(v > 0xffffff for v in values):
+            problems.add(where, 'mpidr: affinity levels 0 to 2 only (24 bits)')
+
+
 def overlap(a, a_size, b, b_size):
     return a < b + b_size and b < a + a_size
 
@@ -277,6 +308,7 @@ def load(problems=None):
                 isinstance(platform.get('big_cores'), list):
             if any(type(c) is not int or c >= platform['cores'] for c in platform['big_cores']):
                 problems.add(f'{shown(path)} [platform]', f'big_cores names a core the chip has not ({platform["cores"]} cores)')
+            check_gic_and_cores(f'{shown(path)} [platform]', platform, problems)
             blocks = data.get('blocks', {})
             for block, address in (blocks.items() if isinstance(blocks, dict) else ()):
                 if type(address) is int and not platform['io_base'] <= address < platform['io_base'] + platform['io_size']:
@@ -387,6 +419,11 @@ def c_value(kind, value):
     raise ValueError(kind)
 
 
+def gic_version(platform):
+    """2 or 3: the [platform] gic key as a number (a SoC file that says nothing has a GICv3)."""
+    return 2 if platform.get('gic', 'v3') == 'v2' else 3
+
+
 GENERATED = '/* Made by tools/boards.py gen from the device packages and soc/ that were there: not kept, not edited. */'
 
 
@@ -408,8 +445,9 @@ def table_text(socs, boards):
                 f'\t\t.soc = {c_string(board["soc"])},', f'\t\t.features = {features},']
         if 'system_partition' in board.get('loader', {}):
             out.append(f'\t\t.system_partition = {c_string(board["loader"]["system_partition"])},')
-        out += ['\t\t.platform = {',
-                f'\t\t\t.gic_dist = {c_value(A, platform["gic_dist"])}, .gic_redist = {c_value(A, platform["gic_redist"])},',
+        out += ['\t\t.platform = {', f'\t\t\t.gic_version = {gic_version(platform)}u,',
+                f'\t\t\t.gic_dist = {c_value(A, platform["gic_dist"])}, .gic_redist = {c_value(A, platform.get("gic_redist", 0))},',
+                f'\t\t\t.gic_cpu = {c_value(A, platform.get("gic_cpu", 0))},',
                 f'\t\t\t.uart0 = {c_value(A, platform["uart0"])},', '\t\t},', '\t\t.blocks = {']
         for key in SOC_SCHEMA['blocks']:
             if key in soc.get('blocks', {}):
@@ -450,8 +488,10 @@ def platform_text(name, board, soc):
         if not values:
             continue
         out.append(f'/* [{section}] of {"soc/" + board["soc"] + ".toml" if schema is SOC_SCHEMA else "the board file"} */')
+        if section == 'platform':
+            define('HAKIOS_SOC_GIC_VERSION', str(gic_version(values)))
         for key, (kind, _) in schema[section].items():
-            if key not in values:
+            if key not in values or (section, key) == ('platform', 'gic'):
                 continue
             macro = prefix + key.upper()
             if kind is LIST:

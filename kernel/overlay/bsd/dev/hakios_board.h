@@ -54,7 +54,9 @@ struct hakios_board {
 
 	/* the machine (soc: [platform]) */
 	struct {
-		uint64_t gic_dist, gic_redist;
+		uint32_t gic_version;           /* 3, or 2 for a GIC-400 (soc: gic = "v2") */
+		uint64_t gic_dist, gic_redist;  /* gic_redist: GICv3 only, 0 on a GICv2 */
+		uint64_t gic_cpu;               /* the CPU interface: GICv2 only, 0 on a GICv3 */
 		uint64_t uart0;
 	} platform;
 

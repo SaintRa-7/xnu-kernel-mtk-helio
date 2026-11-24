@@ -8,11 +8,16 @@ description = "MediaTek ... (MT0000)"
 [platform]
 # io_base = 0x0c000000              # one window over the peripherals, from the interrupt controller on
 # io_size = 0x14000000
-# gic_dist = 0x0c000000             # /interrupt-controller (arm,gic-v3): reg, first entry
-# gic_redist = 0x0c040000           # ... second entry
+# gic = "v3"                        # "v3" (arm,gic-v3; the default) or "v2" (arm,gic-400, arm,cortex-a15-gic)
+# gic_dist = 0x0c000000             # /interrupt-controller: reg, first entry
+# gic_redist = 0x0c040000           # GICv3 only: reg, second entry (the redistributors)
+# gic_cpu = 0x0c002000              # GICv2 only: reg, second entry (the CPU interface); the loader
+#                                   # has no GICv2 code yet and refuses to build for such a chip
 # uart0 = 0x11002000                # /serial@...
 # cores = 8                         # /cpus
 # core_shift = 8                    # their reg is 0x000, 0x100 ...: MPIDR's second affinity field
+# mpidr = [0x100, 0x101, 0x000]     # instead of core_shift, where the reg of /cpus' cpu@ nodes is not
+#                                   # core << shift: each core's reg, in the order of /cpus (one a core)
 # big_cores = [6, 7]                # the cores of the highest capacity
 # psci = "smc"                      # /psci: method
 # debug_core0 = 0x0e010000          # /cpu_dbgapb: only for the loader's timer probe; may be left out

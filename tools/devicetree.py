@@ -52,11 +52,28 @@ def strings(value):
     return [s.decode('utf-8', 'replace') for s in value.split(b'\0') if s]
 
 
-def regs(value):
-    """reg as (address, size) pairs, for #address-cells = #size-cells = 2 (what MediaTek's trees use)."""
-    if len(value) % 16:
+def regs(value, cells=(2, 2)):
+    """reg as (address, size) pairs. cells: the parent's (#address-cells, #size-cells), 2 and 2 in
+    MediaTek's trees; Samsung's Exynos trees have 2 and 1."""
+    address_cells, size_cells = cells
+    step = 4 * (address_cells + size_cells)
+    if not step or len(value) % step:
         return []
-    return [struct.unpack_from('>QQ', value, i) for i in range(0, len(value), 16)]
+
+    def number(at, count):
+        return sum(struct.unpack_from('>I', value, at + 4 * i)[0] << (32 * (count - 1 - i)) for i in range(count))
+    return [(number(i, address_cells), number(i + 4 * address_cells, size_cells)) for i in range(0, len(value), step)]
+
+
+_regs = regs
+
+
+def cells_of(props, default=(2, 2)):
+    """A node's (#address-cells, #size-cells): what its children's reg is written in."""
+    def cell(name, fallback):
+        value = props.get(name, b'')
+        return struct.unpack('>I', value)[0] if len(value) == 4 else fallback
+    return cell('#address-cells', default[0]), cell('#size-cells', default[1])
 
 
 # key of [blocks] -> (node name at the top of the tree, before its @; which reg entry)
@@ -77,6 +94,11 @@ NOT_IN_TREE = ('conn_wbg', 'conn_misc_on')
 
 def from_dtb(data):
     nodes = parse(data)
+    root_cells = cells_of(dict(nodes).get('/', {}))
+    reserved_cells = cells_of(dict(nodes).get('/reserved-memory', {}), root_cells)
+
+    def regs(value, cells=root_cells):     # (every node read below is a child of / or of /reserved-memory)
+        return _regs(value, cells)
     top = {}
     for path, props in nodes:
         parts = path.strip('/').split('/')
@@ -88,23 +110,35 @@ def from_dtb(data):
     board = {}
     sources, missing = {}, []
 
-    # the interrupt controller: the node called interrupt-controller, or the one compatible with a GICv3
+    # the interrupt controller: the node called interrupt-controller, or the one compatible with a GIC.
+    # A GICv3's second reg entry is its redistributors, a GICv2's (GIC-400) its CPU interface.
+    v2_names = (b'arm,gic-400', b'arm,cortex-a15-gic', b'arm,cortex-a9-gic')
     gic = top.get('interrupt-controller')
     if gic is None:
-        gic = next(((p, v) for p, v in nodes if b'arm,gic-v3' in v.get('compatible', b'')), None)
+        gic = next(((p, v) for p, v in nodes if any(n in v.get('compatible', b'') for n in (b'arm,gic-v3',) + v2_names)), None)
     if gic and len(regs(gic[1].get('reg', b''))) >= 2:
-        (dist, _), (redist, _) = regs(gic[1]['reg'])[:2]
-        soc['platform']['gic_dist'], soc['platform']['gic_redist'] = dist, redist
+        (dist, _), (second, _) = regs(gic[1]['reg'])[:2]
+        v2 = any(n in strings(gic[1].get('compatible', b'')) for n in (n.decode() for n in v2_names))
+        soc['platform']['gic_dist'] = dist
         sources['platform.gic_dist'] = f'{gic[0]}: reg, first entry'
-        sources['platform.gic_redist'] = f'{gic[0]}: reg, second entry'
+        if v2:
+            soc['platform']['gic'], soc['platform']['gic_cpu'] = 'v2', second
+            sources['platform.gic'] = f'{gic[0]}: compatible ' + ', '.join(strings(gic[1]['compatible']))
+            sources['platform.gic_cpu'] = f'{gic[0]}: reg, second entry (the CPU interface)'
+        else:
+            soc['platform']['gic_redist'] = second
+            sources['platform.gic_redist'] = f'{gic[0]}: reg, second entry'
     else:
-        missing.append('the interrupt controller (a node compatible with arm,gic-v3, two reg entries)')
-    serial = next(((p, v) for p, v in nodes if p.count('/') == 1 and p.startswith('/serial@') and 'reg' in v), None)
+        missing.append('the interrupt controller (a node compatible with arm,gic-v3 or arm,gic-400, two reg entries)')
+    # the UART: /serial@... (MediaTek) or /uart@... (Exynos); the first one that is on, else the first
+    serials = [(p, v) for p, v in nodes if p.count('/') == 1 and p.startswith(('/serial@', '/uart@')) and 'reg' in v]
+    on = [s for s in serials if s[1].get('status', b'okay\0').rstrip(b'\0') in (b'okay', b'ok')]
+    serial = (on or serials or [None])[0]
     if serial:
         soc['platform']['uart0'] = regs(serial[1]['reg'])[0][0]
-        sources['platform.uart0'] = f'{serial[0]}: the first UART'
+        sources['platform.uart0'] = f'{serial[0]}: ' + ('the first UART that is on' if on else 'the first UART (none is on)')
     else:
-        missing.append('a UART (/serial@...)')
+        missing.append('a UART (/serial@... or /uart@...)')
 
     # the cores: their MPIDR numbering, and which are the big ones (the compatible that is not the most
     # common one, or the higher capacity-dmips-mhz where the tree has it)
@@ -112,11 +146,15 @@ def from_dtb(data):
     if cpus:
         mpidr = [struct.unpack('>I', v['reg'][-4:])[0] for _, v in cpus if 'reg' in v]
         soc['platform']['cores'] = len(cpus)
-        shift = 8 if all(m & 0xff == 0 for m in mpidr) and any(mpidr) else 0
-        soc['platform']['core_shift'] = shift
         sources['platform.cores'] = '/cpus: the cpu@ nodes'
-        sources['platform.core_shift'] = "/cpus: their reg is 0x000, 0x100 ...: MPIDR's second affinity field" if shift else \
-            '/cpus: their reg counts up from 0'
+        shift = next((s for s in (8, 0) if mpidr == [i << s for i in range(len(mpidr))]), None)
+        if shift is not None:
+            soc['platform']['core_shift'] = shift
+            sources['platform.core_shift'] = "/cpus: their reg is 0x000, 0x100 ...: MPIDR's second affinity field" if shift else \
+                '/cpus: their reg counts up from 0'
+        else:
+            soc['platform']['mpidr'] = mpidr
+            sources['platform.mpidr'] = '/cpus: their reg, in order (not core << shift)'
         kinds = [strings(v.get('compatible', b''))[:1] for _, v in cpus]
         caps = [struct.unpack('>I', v['capacity-dmips-mhz'])[0] if len(v.get('capacity-dmips-mhz', b'')) == 4 else None
                 for _, v in cpus]
@@ -181,7 +219,7 @@ def from_dtb(data):
         if not path.startswith('/reserved-memory/') or 'reg' not in props:
             continue
         name = path.rsplit('/', 1)[1].lower()
-        entries = regs(props['reg'])
+        entries = regs(props['reg'], reserved_cells)
         if not entries:
             continue
         address, size = entries[0]

@@ -104,6 +104,68 @@ class Boards(unittest.TestCase):
             self.assertIn(line, header)
         self.assertNotIn('HAKIOS_LOADER_BIG_CORES_CLOCK', header)
 
+    def with_soc(self, old, new, *arguments):
+        """The made-up chip with pieces of text replaced (old and new: tuples of the same length); boards.py's answer."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'mt0001.toml'
+            text = (ROOT / 'tests/soc/mt0001.toml').read_text()
+            for a, b in zip(old, new):
+                self.assertIn(a, text)
+                text = text.replace(a, b)
+            path.write_text(text)
+            command = list(BOARDS)
+            command[6] = directory
+            done = subprocess.run(command + list(arguments), capture_output=True, text=True)
+            outputs = {p.relative_to(directory).as_posix(): p.read_text() for p in Path(directory).rglob('*.h')}
+            return done, outputs
+
+    GIC_V3 = ('gic_redist = 0x0c040000\n',)
+    GIC_V2 = ('gic = "v2"\ngic_cpu = 0x0c002000\n',)
+    SHIFT = ('core_shift = 8\n',)
+    MPIDR = ('mpidr = [0x100, 0x101, 0x102, 0x103, 0x200, 0x201, 0x000, 0x001]\n',)
+
+    def test_gic_v2_and_mpidr(self):
+        done, _ = self.with_soc(self.GIC_V3 + self.SHIFT, self.GIC_V2 + self.MPIDR, 'check')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with tempfile.TemporaryDirectory() as out:
+            done, _ = self.with_soc(self.GIC_V3 + self.SHIFT, self.GIC_V2 + self.MPIDR, 'gen', '--out', out)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            table = (Path(out) / 'hakios_board_table.h').read_text()
+            header = (Path(out) / 'phone-a/hakios_platform.h').read_text()
+        self.assertIn('.gic_version = 2u,', table)
+        self.assertIn('.gic_redist = 0x00000000ULL,', table)
+        self.assertIn('.gic_cpu = 0x0c002000ULL,', table)
+        for line in ('HAKIOS_SOC_GIC_VERSION              2', 'HAKIOS_SOC_GIC_CPU                  0x0c002000ULL',
+                     'HAKIOS_SOC_MPIDR                    { 256, 257, 258, 259, 512, 513, 0, 1 }',
+                     'HAKIOS_SOC_MPIDR_COUNT              8'):
+            self.assertIn(line, header)
+        self.assertNotIn('HAKIOS_SOC_GIC_REDIST', header)
+        self.assertNotIn('HAKIOS_SOC_CORE_SHIFT', header)
+
+    def test_gic_v3_is_the_default(self):
+        with tempfile.TemporaryDirectory() as out:
+            done = boards('gen', '--out', out)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn('.gic_version = 3u,', (Path(out) / 'hakios_board_table.h').read_text())
+            self.assertIn('HAKIOS_SOC_GIC_VERSION              3', (Path(out) / 'phone-a/hakios_platform.h').read_text())
+
+    def test_gic_and_core_refusals(self):
+        for old, new, why in (
+                (self.GIC_V3, ('',), '"gic_redist" is missing'),
+                (self.GIC_V3, ('gic = "v2"\ngic_redist = 0x0c040000\n',), '"gic_cpu" is missing'),
+                (self.GIC_V3, ('gic = "v2"\ngic_cpu = 0x0c002000\ngic_redist = 0x0c040000\n',), 'gic_redist: a GICv2 has none'),
+                (self.GIC_V3, ('gic_redist = 0x0c040000\ngic_cpu = 0x0c002000\n',), 'gic_cpu: a GICv3 has none'),
+                (self.GIC_V3, ('gic = "v4"\ngic_redist = 0x0c040000\n',), 'one of v3, v2'),
+                (self.GIC_V3, ('gic = "v2"\ngic_cpu = 0x0b002000\n',), 'gic_cpu = 0xb002000 is outside the window'),
+                (self.SHIFT, ('',), 'one of core_shift'),
+                (self.SHIFT, ('core_shift = 8\n' + self.MPIDR[0],), 'and not both'),
+                (self.SHIFT, ('mpidr = [0x100, 0x101]\n',), 'mpidr: 2 values for 8 cores'),
+                (self.SHIFT, ('mpidr = [0, 0, 1, 2, 3, 4, 5, 6]\n',), 'a core is there twice'),
+                (self.SHIFT, ('mpidr = [0x1000000, 1, 2, 3, 4, 5, 6, 7]\n',), '24 bits')):
+            done, _ = self.with_soc(old, new, 'check')
+            self.assertNotEqual(done.returncode, 0, new)
+            self.assertIn(why, done.stderr, new)
+
     def test_status_and_get(self):
         status = boards('status', 'phone-a').stdout
         self.assertIn('emmc-msdc          on', status)
@@ -199,6 +261,37 @@ class DeviceTree(unittest.TestCase):
         self.assertEqual(found['board']['ramoops_region'], (0x5e010000, 0xe0000))
         self.assertTrue(any('gpio' in m for m in found['missing']))
         self.assertTrue(any('framebuffer' in m for m in found['missing']))
+
+    def test_an_exynos_tree(self):
+        """A GIC-400, cores numbered by cluster with the boot core in cluster 1, and reg in 2 + 1 cells."""
+        import struct
+        import devicetree
+
+        def reg(*pairs):
+            return b''.join(struct.pack('>QI', a, s) for a, s in pairs)
+        nodes = {
+            '/': {'#address-cells': struct.pack('>I', 2), '#size-cells': struct.pack('>I', 1)},
+            '/interrupt-controller@12301000': {'compatible': b'arm,cortex-a15-gic\0arm,cortex-a9-gic\0',
+                                               'reg': reg((0x12301000, 0x1000), (0x12302000, 0x1000), (0x12304000, 0x2000))},
+            '/uart@13800000': {'reg': reg((0x13800000, 0x100)), 'status': b'disabled\0'},
+            '/uart@13820000': {'reg': reg((0x13820000, 0x100)), 'status': b'okay\0'},
+            '/uart@13920000': {'reg': reg((0x13920000, 0x100)), 'status': b'disabled\0'},
+            '/psci': {'method': b'smc\0'},
+            '/reserved-memory': {'#address-cells': struct.pack('>I', 2), '#size-cells': struct.pack('>I', 1)},
+            '/reserved-memory/framebuffer@ec000000': {'reg': reg((0xec000000, 0x1400000))},
+        }
+        for mpidr in (0x100, 0x101, 0x102, 0x103, 0x200, 0x201, 0x000, 0x001):
+            nodes[f'/cpus/cpu@{mpidr:x}'] = {'reg': struct.pack('>II', 0, mpidr),
+                                             'compatible': b'arm,cortex-a73\0' if mpidr < 0x100 else b'arm,cortex-a53\0'}
+        found = devicetree.from_dtb(fdt(nodes))
+        platform = found['soc']['platform']
+        self.assertEqual((platform['gic'], platform['gic_dist'], platform['gic_cpu']), ('v2', 0x12301000, 0x12302000))
+        self.assertNotIn('gic_redist', platform)
+        self.assertEqual(platform['uart0'], 0x13820000)
+        self.assertEqual(platform['mpidr'], [0x100, 0x101, 0x102, 0x103, 0x200, 0x201, 0x000, 0x001])
+        self.assertNotIn('core_shift', platform)
+        self.assertEqual(platform['big_cores'], [6, 7])
+        self.assertEqual(found['board']['core_order'], [0, 7, 6, 1, 2, 3, 4, 5])
 
     def test_refuses_what_is_not_a_tree(self):
         import devicetree
