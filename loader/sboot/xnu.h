@@ -581,6 +581,7 @@ static void run_xnu(struct con *k, struct blk *disk, const struct gpt_info *g)
 	wdt_arm(k, WDT_XNU_SECONDS);           /* from here on a hang resets the phone (wdt.h) */
 	line(k, GREEN, "Jumping to XNU\n");
 	wait_ms(2000);
+	prevlog_save(k);                       /* the screen, for the boot after a hang (prevlog.h) */
 	jump_to_kernel(entry_pa, ba_pa);
 }
 

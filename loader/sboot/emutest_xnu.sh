@@ -7,7 +7,8 @@
 #
 # Checked: the stand-in ran at its entry with x0 = boot_args; every boot_args field; the device tree,
 # node by node; the root (md0) byte for byte; the watchdog armed for 60 s and the PMU letting its reset
-# through (wdt.h: both are RAM here, filled as a phone's might be). Then again with one byte of the payload wrong: sboot has
+# through (wdt.h: both are RAM here, filled as a phone's might be); sboot's log kept in RAM before the
+# jump, and a kept log shown at the next boot, then cleared, a damaged one refused (prevlog.h). Then again with one byte of the payload wrong: sboot has
 # to refuse it by its sum and start Android.
 #   loader/sboot/emutest_xnu.sh
 set -euo pipefail
@@ -105,6 +106,18 @@ def disk(payload, path, flip=None):
 disk(payload, f'{w}/disk.img')
 disk(payload, f'{w}/disk-bad.img', flip=len(payload) // 2)
 
+def prevlog(text, path, damage=False):
+    h = 0
+    for b in text:
+        h = (h * 31 + b) & 0xffffffff
+    body = bytearray(text)
+    if damage:
+        body[3] ^= 1
+    open(path, 'wb').write(b'SBOOTPRV' + struct.pack('<II', len(text), h) + bytes(body))
+kept = ''.join(f'line {i} of the boot before\n' for i in range(1, 13)) + 'XNU: the last words'
+prevlog(kept.encode(), f'{w}/prev.bin')
+prevlog(kept.encode(), f'{w}/prev-bad.bin', damage=True)
+
 # the boot image: sboot in front of the Android stand-in (pack.py, as for the phone)
 k = open(f'{w}/android.bin', 'rb').read()
 k += b'\0' * (-len(k) % 8) + b'\0' * 65536
@@ -127,11 +140,15 @@ open(sys.argv[3], 'wb').write(code)
 EOF
 LOG=$(cat "$W/log_at")
 
-run() {   # NAME DISK [RST_STAT]: Volume Down held; leaves NAME.log, NAME.mark, NAME.xnu (XNU's memory from +0x3000000)
-	local name=$1 image=$2 rst=${3:-0}
+PREV=$((XNU_BASE + 0x40000000 - 0x80000))   # prevlog.h PREVLOG_BASE in the qemu build
+run() {   # NAME DISK [RST_STAT [KEPT_LOG]]: Volume Down held; leaves NAME.log, NAME.mark, NAME.xnu (XNU's
+	      # memory from +0x3000000), NAME.wdt, NAME.pmu, NAME.prev (the kept log's place, after)
+	local name=$1 image=$2 rst=${3:-0} prev=()
+	[ -z "${4:-}" ] || prev=(-device loader,file="$4",addr=$PREV,force-raw=on)
 	(sleep 14; echo "pmemsave $LOG 0x4000 \"$W/$name.log\""; echo "pmemsave 0x90000000 24 \"$W/$name.mark\"";
 	 echo "pmemsave $((XNU_BASE + 0x3000000)) 0x200000 \"$W/$name.xnu\"";
-	 echo "pmemsave 0x93000000 12 \"$W/$name.wdt\""; echo "pmemsave 0x93100404 12 \"$W/$name.pmu\""; sleep 3; echo q) |
+	 echo "pmemsave 0x93000000 12 \"$W/$name.wdt\""; echo "pmemsave 0x93100404 12 \"$W/$name.pmu\"";
+	 echo "pmemsave $PREV 0x4010 \"$W/$name.prev\""; sleep 3; echo q) |
 		timeout 60 qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a53 -smp 8 -m 8G -display none -serial none \
 		-monitor stdio \
 		-device loader,file="$W/blob.bin",addr=$LOAD,force-raw=on \
@@ -141,13 +158,13 @@ run() {   # NAME DISK [RST_STAT]: Volume Down held; leaves NAME.log, NAME.mark, 
 		-device loader,addr=0x93000000,data=0xff21,data-len=4 \
 		-device loader,addr=0x93100404,data=$rst,data-len=4 \
 		-device loader,addr=0x93100408,data=0xffffffff,data-len=4 \
-		-device loader,addr=0x9310040c,data=0xffffffff,data-len=4 \
+		-device loader,addr=0x9310040c,data=0xffffffff,data-len=4 "${prev[@]}" \
 		-device loader,addr=0x40200000,cpu-num=0 > "$W/$name.qemu" 2>&1 || true
 	[ -f "$W/$name.log" ] || { echo "emutest_xnu: QEMU wrote nothing ($name):"; tail -20 "$W/$name.qemu"; exit 1; }
 }
 run good "$W/disk.img"
-run bad "$W/disk-bad.img"
-run afterwdt "$W/disk.img" 0x01000000      # the last reset was the watchdog's: Android, key held or not
+run bad "$W/disk-bad.img" 0 "$W/prev-bad.bin"           # (and a kept log that is damaged)
+run afterwdt "$W/disk.img" 0x01000000 "$W/prev.bin"    # the last reset was the watchdog's: Android, key held or not
 
 python3 -I - "$W" "$LOAD" "$XNU_BASE" << 'EOF'
 import struct, sys
@@ -239,6 +256,15 @@ check('at boot: what S-Boot left, and a last reset that was not the watchdog\'s'
 check(f'watchdog armed: WTCON {wtcon:#x} = enable, /128, reset, prescaler 186; count {wtdat:#x}', (wtcon, wtdat, wtcnt) == (0xb939, 0xfff5, 0xfff5))
 check(f'PMU: bit 24 cleared in DISABLE_WDT and MASK_WDT_RESET only ({disable:#x}, {mask:#x}), RST_STAT left', (stat, disable, mask) == (0, 0xfeffffff, 0xfeffffff))
 check('it says so on the screen', 'watchdog: resets in 60 s' in log)
+prev = open(f'{w}/good.prev', 'rb').read()
+n, h = struct.unpack_from('<II', prev, 8)
+kept = prev[16:16 + n]
+hh = 0
+for b in kept:
+    hh = (hh * 31 + b) & 0xffffffff
+check('no log kept from the boot before, said so', 'no log kept from the boot before' in log)
+check(f'its log kept for the next boot: "SBOOTPRV", {n} bytes, the sum right', prev[:8] == b'SBOOTPRV' and hh == h)
+check('... the screen\'s text to "Jumping to XNU", byte for byte', kept.decode() == log and log.endswith('Jumping to XNU\n'))
 
 # ---- one byte wrong: refused, Android ----
 log = text('bad')
@@ -248,6 +274,8 @@ check(f'... and Android started instead, at sboot\'s address ({where:#x})', magi
 wdt = struct.unpack('<3I', open(f'{w}/bad.wdt', 'rb').read())
 pmu = struct.unpack('<3I', open(f'{w}/bad.pmu', 'rb').read())
 check('... with the watchdog and the PMU as they were', wdt[0] == 0xff21 and pmu == (0, 0xffffffff, 0xffffffff))
+check('a damaged kept log: refused, and cleared', 'a log from the boot before, but damaged' in log and
+      open(f'{w}/bad.prev', 'rb').read()[:8] == bytes(8))
 
 # ---- after the watchdog's reset, a good payload and the key held: Android all the same ----
 log = text('afterwdt')
@@ -256,6 +284,10 @@ wdt = struct.unpack('<3I', open(f'{w}/afterwdt.wdt', 'rb').read())
 check("after the watchdog's reset: said so, no question, no payload read", "The last reset was the watchdog's" in log and
       'whatever the keys say' in log and 'Hold VOLUME DOWN' not in log and 'payload' not in log)
 check(f'... Android started, at sboot\'s address ({where:#x}), the watchdog untouched', magic == 0x0a0d401d0a0d401d and where == load and wdt[0] == 0xff21)
+shown = log.split('its end:\n', 1)[-1].split('\n')[:8]
+want = [f'line {i} of the boot before' for i in range(6, 13)] + ['XNU: the last words']
+check('the kept log: its size and its last 8 lines', 'kept from the boot before (' + str(len(''.join(f'line {i} of the boot before\n' for i in range(1, 13)) + 'XNU: the last words')) + ' bytes)' in log and shown == want)
+check('... then cleared, so that it is shown once', open(f'{w}/afterwdt.prev', 'rb').read()[:8] == bytes(8))
 print('emutest_xnu: ALL OK' if ok else 'emutest_xnu: FAILED')
 sys.exit(0 if ok else 1)
 EOF

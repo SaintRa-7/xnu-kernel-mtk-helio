@@ -131,6 +131,7 @@ static void wdt_hang_test(struct con *k)
 			puts_(k, " s, WTCNT ");
 			hex(k, rd32(WDT_BASE + WTCNT));
 			putc_(k, '\n');
+			prevlog_save(k);            /* what the next boot should find, if the RAM keeps it */
 		}
 	}
 }

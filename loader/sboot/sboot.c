@@ -15,6 +15,8 @@
  *   - the watchdog (wdt.h): why the phone last reset, every boot; armed just before the jump to XNU,
  *     so that a hang resets the phone and Android comes back. After the watchdog's reset there is no
  *     question: Android, whatever the keys say
+ *   - the log of the boot before (prevlog.h): sboot's own, kept in RAM before the jump; its last lines
+ *     at the next boot, if the RAM kept it across the reset
  *
  * The board's values come from build.sh (from devices/NAME/board.toml where it has them). MMU and
  * caches are off: all memory is device memory, every access aligned, no SIMD (-mgeneral-regs-only
@@ -517,6 +519,7 @@ static int core_order_at(int i)
 #define XNU_SERIAL      "HAKIOS0000000000"
 #endif
 
+#include "prevlog.h"
 #include "wdt.h"
 #include "xnu.h"
 
@@ -602,6 +605,7 @@ void sboot_main(uint64_t dtb, uint64_t self, uint64_t android, uint64_t android_
 	hex(&k, rd32(KEY_DAT) & 0xff);
 	putc_(&k, '\n');
 	int after_watchdog = wdt_report(&k);
+	prevlog_show(&k);
 	struct mmc m;
 	struct blk disk;
 	struct gpt_info g;

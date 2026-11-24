@@ -112,6 +112,22 @@ Then, with one byte of the payload changed, that sboot refuses it and starts And
   goes down; in QEMU, where it's RAM, it doesn't). It's only for the phone test of the reset itself,
   which QEMU can't show.
 
+## The log of the boot before (`prevlog.h`)
+
+The A40 keeps no log across a reset: no ramoops, no `last_kmsg`. So, just before the jump to XNU, sboot
+copies its own log into RAM: the last 512 KB of XNU's memory, the half of the kept 1 MB that isn't
+XNU's panic log ("pram"). It writes `SBOOTPRV`, the length and a sum, and the magic goes in last. At
+the next boot, if the header and sum are right, sboot shows the log's last 8 lines in grey and clears
+it, so it's shown once. A damaged one is said and cleared. The hang-test build saves it every second
+while it waits, so the lines kept are the last ones before the reset.
+
+**Whether the A40's RAM keeps it across the watchdog's reset** is what the phone test shows. If it
+does, the same place can carry XNU's own panic log back to sboot. Android uses this memory too, so a
+log is there only after a reset that came before Android started.
+
+Tested in QEMU (`emutest_xnu.sh`): the log kept before the jump equals the screen's text byte for
+byte; a kept log is shown (its size, its last 8 lines) and then cleared; a damaged one is refused.
+
 ## Build and test
 
 ```sh
@@ -136,6 +152,6 @@ Build-time choices: `SBOOT_COUNTDOWN_MS` (a longer countdown, to photograph the 
 ## Next
 
 1. **On the phone:** a payload in a partition the owner chooses, and a real XNU, which needs the kernel build (`kernel/build.sh`, iPhoneOS 16.5 SDK).
-2. **A log that survives a reset**, for when XNU hangs: the A40's `seclog` (`0xC0000000`) or the
-   `sec_debug` buffers. If DRAM survives the watchdog's reset, the previous boot's `SBOOTLOG` might too.
+2. **A log that survives a reset** (`prevlog.h`): on the phone, does the RAM keep it across the
+   watchdog's reset? If not: the A40's `seclog` (`0xC0000000`) or the `sec_debug` buffers.
 3. **XNU feeding the watchdog** once it runs, so that only a hang resets the phone.
