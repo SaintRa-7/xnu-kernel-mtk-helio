@@ -127,8 +127,8 @@ open(sys.argv[3], 'wb').write(code)
 EOF
 LOG=$(cat "$W/log_at")
 
-run() {   # NAME DISK: Volume Down held; leaves NAME.log, NAME.mark, NAME.xnu (XNU's memory from +0x3000000)
-	local name=$1 image=$2
+run() {   # NAME DISK [RST_STAT]: Volume Down held; leaves NAME.log, NAME.mark, NAME.xnu (XNU's memory from +0x3000000)
+	local name=$1 image=$2 rst=${3:-0}
 	(sleep 14; echo "pmemsave $LOG 0x4000 \"$W/$name.log\""; echo "pmemsave 0x90000000 24 \"$W/$name.mark\"";
 	 echo "pmemsave $((XNU_BASE + 0x3000000)) 0x200000 \"$W/$name.xnu\"";
 	 echo "pmemsave 0x93000000 12 \"$W/$name.wdt\""; echo "pmemsave 0x93100404 12 \"$W/$name.pmu\""; sleep 3; echo q) |
@@ -139,7 +139,7 @@ run() {   # NAME DISK: Volume Down held; leaves NAME.log, NAME.mark, NAME.xnu (X
 		-device loader,file="$image",addr=$DISK,force-raw=on \
 		-device loader,addr=0x91000004,data=0xbf,data-len=4 \
 		-device loader,addr=0x93000000,data=0xff21,data-len=4 \
-		-device loader,addr=0x93100404,data=0x01000000,data-len=4 \
+		-device loader,addr=0x93100404,data=$rst,data-len=4 \
 		-device loader,addr=0x93100408,data=0xffffffff,data-len=4 \
 		-device loader,addr=0x9310040c,data=0xffffffff,data-len=4 \
 		-device loader,addr=0x40200000,cpu-num=0 > "$W/$name.qemu" 2>&1 || true
@@ -147,6 +147,7 @@ run() {   # NAME DISK: Volume Down held; leaves NAME.log, NAME.mark, NAME.xnu (X
 }
 run good "$W/disk.img"
 run bad "$W/disk-bad.img"
+run afterwdt "$W/disk.img" 0x01000000      # the last reset was the watchdog's: Android, key held or not
 
 python3 -I - "$W" "$LOAD" "$XNU_BASE" << 'EOF'
 import struct, sys
@@ -234,9 +235,9 @@ check('pram: the last 1 MB, 512 KB', struct.unpack('<2Q', tree['kids']['pram']['
 # the watchdog: 26 MHz / 128 = 203125 Hz; 60 s = 12187500, prescaler 186, count 65525
 wtcon, wtdat, wtcnt = struct.unpack('<3I', open(f'{w}/good.wdt', 'rb').read())
 stat, disable, mask = struct.unpack('<3I', open(f'{w}/good.pmu', 'rb').read())
-check('at boot: what S-Boot left and the last reset\'s cause', 'WTCON 0xff21 (running)' in log and "The last reset was the watchdog's" in log)
+check('at boot: what S-Boot left, and a last reset that was not the watchdog\'s', 'WTCON 0xff21 (running)' in log and 'RST_STAT 0x0' in log and "watchdog's" not in log)
 check(f'watchdog armed: WTCON {wtcon:#x} = enable, /128, reset, prescaler 186; count {wtdat:#x}', (wtcon, wtdat, wtcnt) == (0xb939, 0xfff5, 0xfff5))
-check(f'PMU: bit 24 cleared in DISABLE_WDT and MASK_WDT_RESET only ({disable:#x}, {mask:#x}), RST_STAT left', (stat, disable, mask) == (0x01000000, 0xfeffffff, 0xfeffffff))
+check(f'PMU: bit 24 cleared in DISABLE_WDT and MASK_WDT_RESET only ({disable:#x}, {mask:#x}), RST_STAT left', (stat, disable, mask) == (0, 0xfeffffff, 0xfeffffff))
 check('it says so on the screen', 'watchdog: resets in 60 s' in log)
 
 # ---- one byte wrong: refused, Android ----
@@ -246,7 +247,15 @@ check('a payload with a byte wrong: refused by its sum', 'ITS SUM IS NOT' in log
 check(f'... and Android started instead, at sboot\'s address ({where:#x})', magic == 0x0a0d401d0a0d401d and where == load)
 wdt = struct.unpack('<3I', open(f'{w}/bad.wdt', 'rb').read())
 pmu = struct.unpack('<3I', open(f'{w}/bad.pmu', 'rb').read())
-check('... with the watchdog and the PMU as they were', wdt[0] == 0xff21 and pmu == (0x01000000, 0xffffffff, 0xffffffff))
+check('... with the watchdog and the PMU as they were', wdt[0] == 0xff21 and pmu == (0, 0xffffffff, 0xffffffff))
+
+# ---- after the watchdog's reset, a good payload and the key held: Android all the same ----
+log = text('afterwdt')
+where, x0, magic = struct.unpack('<QQQ', open(f'{w}/afterwdt.mark', 'rb').read())
+wdt = struct.unpack('<3I', open(f'{w}/afterwdt.wdt', 'rb').read())
+check("after the watchdog's reset: said so, no question, no payload read", "The last reset was the watchdog's" in log and
+      'whatever the keys say' in log and 'Hold VOLUME DOWN' not in log and 'payload' not in log)
+check(f'... Android started, at sboot\'s address ({where:#x}), the watchdog untouched', magic == 0x0a0d401d0a0d401d and where == load and wdt[0] == 0xff21)
 print('emutest_xnu: ALL OK' if ok else 'emutest_xnu: FAILED')
 sys.exit(0 if ok else 1)
 EOF

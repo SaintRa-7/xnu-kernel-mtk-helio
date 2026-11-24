@@ -43,8 +43,10 @@
 
 static inline void wr32(uint64_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
 
-/* What S-Boot left, and why the phone last reset: read only, every boot. */
-static void wdt_report(struct con *k)
+/* What S-Boot left, and why the phone last reset: read only, every boot. Returns 1 when the last reset
+ * was the watchdog's: then sboot starts Android whatever the key reads, so that a hung XNU can't start
+ * XNU again (on the A40 the key read held after the reset test, 2026-11-24, and it looped). */
+static int wdt_report(struct con *k)
 {
 	uint32_t con = rd32(WDT_BASE + WTCON), stat = rd32(PMU_BASE + PMU_RST_STAT);
 
@@ -60,7 +62,9 @@ static void wdt_report(struct con *k)
 	putc_(k, '\n');
 	if (stat & PMU_WDT_BIT) {
 		line(k, YELLOW, "The last reset was the watchdog's\n");
+		return 1;
 	}
+	return 0;
 }
 
 /* Divider and count for SECONDS, as s3c2410wdt_set_heartbeat works them out: the clock / 128, then a

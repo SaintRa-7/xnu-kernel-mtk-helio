@@ -13,7 +13,8 @@
  *     recovery): the payload from a partition's tail, XNU's Mach-O, its device tree, boot_args and
  *     the jump (xnu.h). Anything wrong on the way is said, and Android starts instead.
  *   - the watchdog (wdt.h): why the phone last reset, every boot; armed just before the jump to XNU,
- *     so that a hang resets the phone and Android comes back
+ *     so that a hang resets the phone and Android comes back. After the watchdog's reset there is no
+ *     question: Android, whatever the keys say
  *
  * The board's values come from build.sh (from devices/NAME/board.toml where it has them). MMU and
  * caches are off: all memory is device memory, every access aligned, no SIMD (-mgeneral-regs-only
@@ -600,14 +601,18 @@ void sboot_main(uint64_t dtb, uint64_t self, uint64_t android, uint64_t android_
 	puts_(&k, " DAT ");
 	hex(&k, rd32(KEY_DAT) & 0xff);
 	putc_(&k, '\n');
-	wdt_report(&k);
+	int after_watchdog = wdt_report(&k);
 	struct mmc m;
 	struct blk disk;
 	struct gpt_info g;
 	int have_disk = storage_open(&k, &m, &disk, &g);
 	putc_(&k, '\n');
 
-	if (ask(&k)) {
+	if (after_watchdog) {
+		/* a hang (XNU's, or the reset test's): no question, so that it can't happen again */
+		line(&k, YELLOW, "so Android, whatever the keys say\n");
+		wait_ms(3000);
+	} else if (ask(&k)) {
 #ifdef WDT_HANG_TEST
 		wdt_hang_test(&k);                  /* a test build: the watchdog's reset (wdt.h) */
 #endif
