@@ -2,14 +2,16 @@
  * sboot: the loader for phones whose boot loader is Samsung's S-Boot (Exynos). The first is the
  * Galaxy A40 (devices/a40, soc/exynos7904). entry.S is how S-Boot gets here and how Android goes on.
  *
- * This is the first milestone, and it boots nothing but Android:
+ * What it does:
  *   - a text console on the panel S-Boot leaves on: the A40 keeps no log across a reset (no ramoops,
  *     no last_kmsg), so the screen is the log -- and every line also goes to a log in RAM (the room
- *     after Android's Image, "SBOOTLOG") that the emulator test reads
+ *     after Android's Image, "SBOOTLOG") that the emulator tests read
  *   - what S-Boot hands over: the exception level, the core, its device tree (x0): the memory it
  *     filled in, the reserved regions, the command line
+ *   - the disk: the eMMC read only as S-Boot left it (dwmmc.h), its GPT (gpt.h); a RAM disk in QEMU
  *   - the choice: Volume Down held during the countdown asks for XNU (Volume Up would be S-Boot's
- *     recovery). There is no XNU payload yet, so that says so and goes on to Android.
+ *     recovery): the payload from a partition's tail, XNU's Mach-O, its device tree, boot_args and
+ *     the jump (xnu.h). Anything wrong on the way is said, and Android starts instead.
  *
  * The board's values come from build.sh (from devices/NAME/board.toml where it has them). MMU and
  * caches are off: all memory is device memory, every access aligned, no SIMD (-mgeneral-regs-only
@@ -20,7 +22,7 @@
 #include "font8x16.h"
 
 #ifndef FB_BASE
-#error "build.sh gives the board's values: FB_BASE, FB_PITCH, FB_WIDTH, FB_HEIGHT, KEY_CON, KEY_DAT, KEY_BIT, TICKS_PER_MS"
+#error "build.sh gives the board's values: the panel, the key, the counter, the eMMC, XNU's memory, the payload, the SoC"
 #endif
 #ifndef SBOOT_BOARD
 #define SBOOT_BOARD     "?"
@@ -354,55 +356,87 @@ static void size_text(struct con *k, uint64_t blocks)
 	}
 }
 
+/* A disk: one 512-byte block at a time. The eMMC on a phone; in the QEMU build, a disk image in RAM. */
+struct blk {
+	gpt_read_fn read;
+	void *ctx;
+};
+
+#ifdef SBOOT_RAMDISK_BASE
+/* QEMU: SBOOT_RAMDISK_BLOCKS blocks at SBOOT_RAMDISK_BASE, put there by the test (emutest.sh) */
+static int ramdisk_read(void *ctx, uint64_t lba, uint8_t *buf)
+{
+	(void)ctx;
+	if (lba >= SBOOT_RAMDISK_BLOCKS) {
+		return -1;
+	}
+	for (unsigned i = 0; i < 512; i += 8) {
+		*(uint64_t *)(buf + i) = *(volatile const uint64_t *)(SBOOT_RAMDISK_BASE + lba * 512 + i);
+	}
+	return 0;
+}
+#endif
+
 /*
  * Can sboot read the eMMC with what S-Boot left set up? The partition table, checked by its CRCs,
  * and the first block of "boot", which holds the image this very program came from ("ANDROID!").
- * Reads only. 1 if all of that held.
+ * Reads only. 1 if the table was read (the disk and the table are then the caller's to use).
  */
-static int show_storage(struct con *k)
+static int storage_open(struct con *k, struct mmc *m, struct blk *disk, struct gpt_info *g)
 {
-	struct mmc m;
-	struct gpt_info g;
 	uint8_t buf[512] __attribute__((aligned(8)));
 
+#ifdef SBOOT_RAMDISK_BASE
+	(void)m;
+	puts_(k, "disk: a RAM disk at ");
+	hex(k, SBOOT_RAMDISK_BASE);
+	putc_(k, '\n');
+	disk->read = ramdisk_read;
+	disk->ctx = 0;
+#else
 	puts_(k, "eMMC ");
 	hex(k, MMC_BASE);
 	puts_(k, ": ");
-	if (mmc_open(&m, MMC_BASE) != 0) {
-		line(k, YELLOW, m.what);
+	if (mmc_open(m, MMC_BASE) != 0) {
+		line(k, YELLOW, m->what);
 		putc_(k, '\n');
 		return 0;
 	}
 	puts_(k, "DW-MSHC ");
-	hex(k, m.ver);
+	hex(k, m->ver);
 	puts_(k, ", FIFO ");
-	dec(k, m.unit * 8);
+	dec(k, m->unit * 8);
 	puts_(k, "-bit at +");
-	hex(k, m.fifo);
+	hex(k, m->fifo);
 	putc_(k, '\n');
+	disk->read = mmc_read_block;
+	disk->ctx = m;
+#endif
 
-	int e = gpt_read(mmc_read_block, &m, &g, buf);
+	int e = gpt_read(disk->read, disk->ctx, g, buf);
 	if (e != GPT_OK) {
 		k->colour = RED;
 		puts_(k, "GPT: ");
 		puts_(k, gpt_error_text(e));
-		if (m.what && m.what[0] != 'o') {
+#ifndef SBOOT_RAMDISK_BASE
+		if (m->what && m->what[0] != 'o') {
 			puts_(k, " (");
-			puts_(k, m.what);
+			puts_(k, m->what);
 			puts_(k, ", RINTSTS ");
-			hex(k, m.rint);
+			hex(k, m->rint);
 			puts_(k, ")");
 		}
+#endif
 		putc_(k, '\n');
 		k->colour = WHITE;
 		return 0;
 	}
 	puts_(k, "GPT: ");
-	dec(k, g.count);
+	dec(k, g->count);
 	puts_(k, " partitions, CRCs right\n");
 	/* three a line: "name      size  " */
-	for (uint32_t i = 0; i < g.count; i++) {
-		const char *n = g.part[i].name;
+	for (uint32_t i = 0; i < g->count; i++) {
+		const char *n = g->part[i].name;
 		unsigned used = 0;
 		puts_(k, i % 3 == 0 ? " " : "");
 		while (n[used] && used < 9) {
@@ -412,9 +446,9 @@ static int show_storage(struct con *k)
 			putc_(k, ' ');
 		}
 		k->colour = GREY;
-		size_text(k, g.part[i].last - g.part[i].first + 1);
+		size_text(k, g->part[i].last - g->part[i].first + 1);
 		k->colour = WHITE;
-		if (i % 3 == 2 || i + 1 == g.count) {
+		if (i % 3 == 2 || i + 1 == g->count) {
 			putc_(k, '\n');
 		} else {
 			/* to the next column: 15 characters each */
@@ -423,18 +457,14 @@ static int show_storage(struct con *k)
 			}
 		}
 	}
-	const struct gpt_part *boot = gpt_find(&g, "boot");
+	const struct gpt_part *boot = gpt_find(g, "boot");
 	if (!boot) {
 		line(k, YELLOW, "no partition named boot\n");
-		return 0;
+		return 1;
 	}
-	if (mmc_read_block(&m, boot->first, buf) != 0) {
-		k->colour = RED;
-		puts_(k, "boot's first block: ");
-		puts_(k, m.what);
-		putc_(k, '\n');
-		k->colour = WHITE;
-		return 0;
+	if (disk->read(disk->ctx, boot->first, buf) != 0) {
+		line(k, RED, "boot's first block cannot be read\n");
+		return 1;
 	}
 	int android = buf[0] == 'A' && buf[1] == 'N' && buf[2] == 'D' && buf[3] == 'R' &&
 	    buf[4] == 'O' && buf[5] == 'I' && buf[6] == 'D' && buf[7] == '!';
@@ -442,11 +472,36 @@ static int show_storage(struct con *k)
 	hex(k, boot->first);
 	puts_(k, ": ");
 	line(k, android ? GREEN : RED, android ? "ANDROID! (read right)\n" : "not a boot image?\n");
+#ifndef SBOOT_RAMDISK_BASE
 	puts_(k, "  ");
-	dec(k, m.reads);
+	dec(k, m->reads);
 	puts_(k, " blocks read\n");
-	return android;
+#endif
+	return 1;
 }
+
+/* ---- the SoC's cores, from soc/SOC.toml (build.sh) ---- */
+
+static uint32_t core_mpidr_at(int core)
+{
+	const uint32_t mpidr[] = SOC_MPIDR_LIST;
+	return core >= 0 && core < (int)(sizeof(mpidr) / sizeof(mpidr[0])) ? mpidr[core] : 0;
+}
+
+static int core_order_at(int i)
+{
+	const int order[] = SOC_CORE_ORDER;
+	return i >= 0 && i < (int)(sizeof(order) / sizeof(order[0])) ? order[i] : 0;
+}
+
+#ifndef XNU_CORES
+#define XNU_CORES       1               /* the boot core alone, until the others are brought up */
+#endif
+#ifndef XNU_SERIAL
+#define XNU_SERIAL      "HAKIOS0000000000"
+#endif
+
+#include "xnu.h"
 
 /* ---- the choice ---- */
 
@@ -529,12 +584,19 @@ void sboot_main(uint64_t dtb, uint64_t self, uint64_t android, uint64_t android_
 	puts_(&k, " DAT ");
 	hex(&k, rd32(KEY_DAT) & 0xff);
 	putc_(&k, '\n');
-	show_storage(&k);
+	struct mmc m;
+	struct blk disk;
+	struct gpt_info g;
+	int have_disk = storage_open(&k, &m, &disk, &g);
 	putc_(&k, '\n');
 
 	if (ask(&k)) {
-		line(&k, YELLOW, "XNU asked for: there is no XNU payload in\nthis image yet.\n");
-		wait_ms(2000);
+		if (have_disk) {
+			run_xnu(&k, &disk, &g);     /* returns only if XNU cannot be started */
+		} else {
+			line(&k, YELLOW, "XNU asked for, but there is no disk to read\nits payload from.\n");
+		}
+		wait_ms(3000);
 	}
 	line(&k, GREEN, "Starting Android\n");
 	wait_ms(1000);

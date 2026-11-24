@@ -66,6 +66,37 @@ entry:
     isb
     br      x26
 
+/*
+ * jump_to_kernel(entry_pa, boot_args_pa): XNU, as mtkloader's start.S enters it -- interrupts masked,
+ * MMU and caches off (S-Boot left them off), the I-cache invalidated, x0 = boot_args. From EL2 (not
+ * the A40's case: S-Boot enters at EL1) by an exception return to EL1h.
+ */
+    .global jump_to_kernel
+jump_to_kernel:
+    msr     daifset, #0xf
+    mov     x16, x0
+    mov     x0, x1
+    mrs     x2, CurrentEL
+    lsr     x2, x2, #2
+    cmp     x2, #2
+    b.ne    1f
+    mov     x2, #(1 << 31)              /* HCR_EL2.RW: EL1 is AArch64 */
+    msr     hcr_el2, x2
+    mov     x2, #0x3c5                  /* EL1h, DAIF masked */
+    msr     spsr_el2, x2
+    msr     elr_el2, x16
+    eret
+1:  mrs     x2, sctlr_el1
+    bic     x2, x2, #0x1                /* M: MMU off */
+    bic     x2, x2, #0x4                /* C: data cache off */
+    bic     x2, x2, #0x1000             /* I: instruction cache off */
+    msr     sctlr_el1, x2
+    isb
+    ic      iallu
+    dsb     sy
+    isb
+    br      x16
+
     .balign 8
 /* copied before it runs: nothing PC-relative outside itself */
 mover:

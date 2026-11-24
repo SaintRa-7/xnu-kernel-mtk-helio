@@ -44,12 +44,54 @@ This is "the flash", step 3 of `docs/porting.md`, and the way the XNU payload wi
 A40's `boot` partition (36 MB) has no room for it beside Android's kernel. `gpt.h` is tested on the
 host by `tests/sboot_gpt_test.c`, in `make check`.
 
+## Milestone 2b: the way to XNU (`xnu.h`)
+
+With Volume Down held, sboot:
+1. Reads the **payload** from the tail of `SBOOT_PAYLOAD_PART`. The format is
+   `tools/payload-flash.sh`'s: the last 96 MiB, a 512-byte "HKPL" header with the size and a
+   Fletcher-64, then `tools/mkpayload.py`'s "XNUP" with `kernel` and `ramdisk`. It reads the payload
+   into the top of XNU's memory and checks it.
+2. Puts **XNU's Mach-O** segments where their addresses say. Virtual `0xfffffff004000000` is
+   `XNU_BASE`. A segment outside XNU's memory, or outside its file, is refused.
+3. Puts the small root (md0) after the kernel, then the **Apple device tree**: the reference phone's
+   identity (`loader/identity.h`, made pointer-free by `tools/identity_inline.py`), `chosen` with
+   the RAM and an empty NVRAM, `memory-map`, `pram`, `cpus` (the boot core `0x100` alone for now),
+   and `arm-io` with the GIC-400 and the UART, from `soc/exynos7904.toml`.
+4. Fills **`boot_args`** (revision 2, XNU's text console on the panel; boot-args
+   `debug=0x8 serial=0 rd=md0 -v cpus=1`) and **jumps**, as `mtkloader`'s `jump_to_kernel` does.
+
+If anything is wrong (no payload, a bad sum, a bad Mach-O), sboot says so on the screen and starts
+Android.
+
+**XNU's memory on the A40** is the 2 GB bank at `0x880000000`, which no reserved region of S-Boot's
+tree touches. Its last 1 MB is the panic log, and the 256 MB below that stage the payload.
+
+**Where the payload lives on the A40 is not decided.** `build.sh` names `cache` as a placeholder.
+sboot only reads, but writing a payload into a partition's tail changes that partition, so it's a
+decision for the phone's owner. `SBOOT_PAYLOAD_PART=… build.sh a40` picks another.
+
+**Tested:** `emutest_xnu.sh` (QEMU, 8 GB) makes a real Mach-O stand-in and a payload with the repo's
+own `mkpayload.py`, puts it in the tail of a partition of a disk image in RAM, and checks:
+- that the stand-in ran at its entry with `x0` = `boot_args`
+- every `boot_args` field
+- the device tree, node by node, to its exact length
+- the root, byte for byte
+
+Then, with one byte of the payload changed, that sboot refuses it and starts Android.
+
+**Not yet:**
+- the other cores
+- the patches `mtkloader` makes in the kernel (its console, the way back on a panic)
+- a watchdog for a kernel that hangs. Until then, a hung XNU costs a forced restart (Volume Down +
+  Power), which comes back to Android.
+
 ## Build and test
 
 ```sh
 loader/sboot/build.sh a40 BOOT.img OUT.img 37748736   # sboot for the A40, packed in front of your boot image's kernel
 loader/sboot/build.sh qemu                            # the same code for QEMU's virt machine
 loader/sboot/emutest.sh                               # runs it in QEMU twice (key up, key held) and checks the log
+loader/sboot/emutest_xnu.sh                           # the way to XNU in QEMU: a stand-in Mach-O, boot_args, the device tree
 ```
 
 - The panel's values come from `devices/a40/board.toml`. The key's register (`0x11CB0064`, GPA1 bit
@@ -62,8 +104,9 @@ loader/sboot/emutest.sh                               # runs it in QEMU twice (k
 
 ## Next
 
-1. **The XNU payload, read from a partition** through `dwmmc.h`: `boot` has no room for it. Then the
-   Apple-format device tree, `boot_args`, and the jump, as `mtkloader.c` does after LK.
+1. **On the phone:** the eMMC read (`a40-hackios/sboot/TEST_PLAN_EMMC.md`), then a payload in a
+   partition the owner chooses, and a real XNU, which needs the kernel build (`kernel/build.sh`,
+   iPhoneOS 16.5 SDK).
 2. **A log that survives a reset**, for when XNU hangs: the A40's `seclog` (`0xC0000000`) or the
    `sec_debug` buffers.
 3. **The Exynos watchdog** (`0x10060000`), so a hung kernel resets the phone back to Android.

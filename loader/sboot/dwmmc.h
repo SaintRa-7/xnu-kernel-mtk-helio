@@ -63,8 +63,8 @@ struct mmc {
 static inline uint32_t mmc_rd(const struct mmc *m, uint32_t off) { return *(volatile uint32_t *)(m->base + off); }
 static inline void mmc_wr(const struct mmc *m, uint32_t off, uint32_t v) { *(volatile uint32_t *)(m->base + off) = v; }
 
-/* Is there a host, powered and clocked, that we can read? 0 if so. */
-static int mmc_open(struct mmc *m, uint64_t base)
+/* Is there a host, powered and clocked, that we can read? 0 if so. (unused in the QEMU build, which reads a RAM disk) */
+static __attribute__((unused)) int mmc_open(struct mmc *m, uint64_t base)
 {
 	m->base = base;
 	m->reads = 0;
@@ -102,7 +102,7 @@ static int mmc_wait(const struct mmc *m, uint32_t off, uint32_t mask, uint32_t w
 }
 
 /* One 512-byte block into buf (8-byte aligned). 0 on success; else m->what says why. */
-static int mmc_read_block(void *ctx, uint64_t lba, uint8_t *buf)
+static __attribute__((unused)) int mmc_read_block(void *ctx, uint64_t lba, uint8_t *buf)
 {
 	struct mmc *m = ctx;
 	uint32_t ctrl = mmc_rd(m, MMC_CTRL), mask = mmc_rd(m, MMC_INTMASK);

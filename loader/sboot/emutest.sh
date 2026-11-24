@@ -97,10 +97,10 @@ for name, held in (('up', False), ('held', True)):
     check(f'{name}: EL1, at the load address', 'EL1,' in text and f'loaded at {load:#x}' in text)
     check(f'{name}: read the device tree at x0', f'device tree {dtb:#x}' in text)
     check(f'{name}: found QEMU\'s RAM (0x40000000 + 4 GB)', 'RAM 0x40000000 + 0x100000000' in text and '4096 MB' in text)
-    check(f'{name}: no eMMC host in QEMU, said so, went on', 'eMMC 0x92000000: no DesignWare host there' in text)
+    check(f'{name}: an empty disk (no GPT), said so, went on', 'disk: a RAM disk' in text and 'GPT: no EFI PART' in text)
     check(f'{name}: the key read as ' + ('HELD' if held else 'up'), ('Volume Down: HELD' in text) == held)
-    check(f'{name}: XNU ' + ('asked for, and said there is no payload' if held else 'not asked for'),
-          ('XNU asked for' in text) == held)
+    check(f'{name}: XNU ' + ('asked for, and said there is no disk for a payload' if held else 'not asked for'),
+          ('XNU asked for, but there is no disk' in text) == held)
     check(f'{name}: went on to Android', 'Starting Android' in text)
     where, x0, magic = struct.unpack('<QQQ', open(f'{w}/{name}.mark', 'rb').read())
     check(f'{name}: the stand-in kernel ran at {where:#x} with x0 {x0:#x}',
