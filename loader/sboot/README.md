@@ -82,8 +82,29 @@ Then, with one byte of the payload changed, that sboot refuses it and starts And
 **Not yet:**
 - the other cores
 - the patches `mtkloader` makes in the kernel (its console, the way back on a panic)
-- a watchdog for a kernel that hangs. Until then, a hung XNU costs a forced restart (Volume Down +
-  Power), which comes back to Android.
+
+## The watchdog (`wdt.h`)
+
+- **Every boot** sboot shows the watchdog as S-Boot left it (`WTCON`, running or off) and the PMU's
+  `RST_STAT`, `DISABLE_WDT` and `MASK_WDT_RESET`. When `RST_STAT` bit 24 says the last reset was the
+  watchdog's, it says so in yellow. That one bit survives a reset, so it shows whether the last XNU
+  boot hung (or ran out its time).
+- **Just before the jump to XNU** sboot arms it: the watchdog stopped, its count set, bit 24 cleared
+  in the PMU's `DISABLE_WDT` and `MASK_WDT_RESET` (as Linux's `s3c2410_wdt.c` does for
+  `samsung,exynos8-wdt`), then started with the reset on. If XNU hangs, the phone resets. S-Boot
+  starts sboot again, and sboot starts Android by default.
+- **Nothing in XNU feeds it yet**, so it resets the phone after `WDT_XNU_SECONDS` (60) even when XNU
+  runs well. For the first boots that's what we want: the screen is the log, and the phone comes back
+  by itself. `SBOOT_XNU_WDT_S=0` leaves it off. The A40's longest is 82 s.
+- **The A40's values:** the watchdog at `0x10060000` (OSCCLK, 26 MHz, ÷128, prescaler up to 256) and
+  the PMU at `0x11c80000`, from `exynos7885.dts` and `s3c2410_wdt.c` (`drv_data_exynos8`).
+- **Tested** in QEMU, where both are RAM filled as a phone's might be: `emutest_xnu.sh` checks the
+  report, `WTCON 0xb939` / count `0xfff5` for 60 s, and that only bit 24 changed in the PMU. With
+  a bad payload, nothing is touched.
+- **A test build of the reset:** `SBOOT_WDT_HANG_S=20 build.sh a40 …`. With Volume Down held, it arms
+  the watchdog for 20 s and hangs on purpose, printing `WTCNT` each second (on the phone the count
+  goes down; in QEMU, where it's RAM, it doesn't). It's only for the phone test of the reset itself,
+  which QEMU can't show.
 
 ## Build and test
 
@@ -91,8 +112,12 @@ Then, with one byte of the payload changed, that sboot refuses it and starts And
 loader/sboot/build.sh a40 BOOT.img OUT.img 37748736   # sboot for the A40, packed in front of your boot image's kernel
 loader/sboot/build.sh qemu                            # the same code for QEMU's virt machine
 loader/sboot/emutest.sh                               # runs it in QEMU twice (key up, key held) and checks the log
-loader/sboot/emutest_xnu.sh                           # the way to XNU in QEMU: a stand-in Mach-O, boot_args, the device tree
+loader/sboot/emutest_xnu.sh                           # the way to XNU in QEMU: a stand-in Mach-O, boot_args, the device tree, the watchdog
 ```
+
+Build-time choices: `SBOOT_COUNTDOWN_MS` (a longer countdown, to photograph the screen),
+`SBOOT_PAYLOAD_PART`, `SBOOT_XNU_WDT_S` (the watchdog after the jump, 0 = off) and `SBOOT_WDT_HANG_S`
+(the reset test).
 
 - The panel's values come from `devices/a40/board.toml`. The key's register (`0x11CB0064`, GPA1 bit
   6, active low) and the 26 MHz counter come from `build.sh`, which says where each was read; the
@@ -104,9 +129,8 @@ loader/sboot/emutest_xnu.sh                           # the way to XNU in QEMU: 
 
 ## Next
 
-1. **On the phone:** the eMMC read (`a40-hackios/sboot/TEST_PLAN_EMMC.md`), then a payload in a
-   partition the owner chooses, and a real XNU, which needs the kernel build (`kernel/build.sh`,
-   iPhoneOS 16.5 SDK).
+1. **On the phone:** the watchdog's reset (`SBOOT_WDT_HANG_S`). Then a payload in a partition the
+   owner chooses, and a real XNU, which needs the kernel build (`kernel/build.sh`, iPhoneOS 16.5 SDK).
 2. **A log that survives a reset**, for when XNU hangs: the A40's `seclog` (`0xC0000000`) or the
-   `sec_debug` buffers.
-3. **The Exynos watchdog** (`0x10060000`), so a hung kernel resets the phone back to Android.
+   `sec_debug` buffers. If DRAM survives the watchdog's reset, the previous boot's `SBOOTLOG` might too.
+3. **XNU feeding the watchdog** once it runs, so that only a hang resets the phone.

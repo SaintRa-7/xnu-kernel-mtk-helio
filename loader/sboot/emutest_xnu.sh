@@ -6,7 +6,8 @@
 # The payload is made by tools/mkpayload.py and put in the tail as tools/payload-flash.sh does.
 #
 # Checked: the stand-in ran at its entry with x0 = boot_args; every boot_args field; the device tree,
-# node by node; the root (md0) byte for byte. Then again with one byte of the payload wrong: sboot has
+# node by node; the root (md0) byte for byte; the watchdog armed for 60 s and the PMU letting its reset
+# through (wdt.h: both are RAM here, filled as a phone's might be). Then again with one byte of the payload wrong: sboot has
 # to refuse it by its sum and start Android.
 #   loader/sboot/emutest_xnu.sh
 set -euo pipefail
@@ -129,13 +130,18 @@ LOG=$(cat "$W/log_at")
 run() {   # NAME DISK: Volume Down held; leaves NAME.log, NAME.mark, NAME.xnu (XNU's memory from +0x3000000)
 	local name=$1 image=$2
 	(sleep 14; echo "pmemsave $LOG 0x4000 \"$W/$name.log\""; echo "pmemsave 0x90000000 24 \"$W/$name.mark\"";
-	 echo "pmemsave $((XNU_BASE + 0x3000000)) 0x200000 \"$W/$name.xnu\""; sleep 3; echo q) |
+	 echo "pmemsave $((XNU_BASE + 0x3000000)) 0x200000 \"$W/$name.xnu\"";
+	 echo "pmemsave 0x93000000 12 \"$W/$name.wdt\""; echo "pmemsave 0x93100404 12 \"$W/$name.pmu\""; sleep 3; echo q) |
 		timeout 60 qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a53 -smp 8 -m 8G -display none -serial none \
 		-monitor stdio \
 		-device loader,file="$W/blob.bin",addr=$LOAD,force-raw=on \
 		-device loader,file="$W/tramp.bin",addr=0x40200000,force-raw=on \
 		-device loader,file="$image",addr=$DISK,force-raw=on \
 		-device loader,addr=0x91000004,data=0xbf,data-len=4 \
+		-device loader,addr=0x93000000,data=0xff21,data-len=4 \
+		-device loader,addr=0x93100404,data=0x01000000,data-len=4 \
+		-device loader,addr=0x93100408,data=0xffffffff,data-len=4 \
+		-device loader,addr=0x9310040c,data=0xffffffff,data-len=4 \
 		-device loader,addr=0x40200000,cpu-num=0 > "$W/$name.qemu" 2>&1 || true
 	[ -f "$W/$name.log" ] || { echo "emutest_xnu: QEMU wrote nothing ($name):"; tail -20 "$W/$name.qemu"; exit 1; }
 }
@@ -225,11 +231,22 @@ check('arm-io/uart0: +0x3820000', struct.unpack('<2Q', io['kids']['uart0']['prop
 check('product (and haptics): the identity\'s properties', len(tree['kids']['product']['props']) > 50 and 'haptics' in tree['kids']['product']['kids'])
 check('pram: the last 1 MB, 512 KB', struct.unpack('<2Q', tree['kids']['pram']['props']['reg']) == (base + 0x40000000 - 0x100000, 0x80000))
 
+# the watchdog: 26 MHz / 128 = 203125 Hz; 60 s = 12187500, prescaler 186, count 65525
+wtcon, wtdat, wtcnt = struct.unpack('<3I', open(f'{w}/good.wdt', 'rb').read())
+stat, disable, mask = struct.unpack('<3I', open(f'{w}/good.pmu', 'rb').read())
+check('at boot: what S-Boot left and the last reset\'s cause', 'WTCON 0xff21 (running)' in log and "The last reset was the watchdog's" in log)
+check(f'watchdog armed: WTCON {wtcon:#x} = enable, /128, reset, prescaler 186; count {wtdat:#x}', (wtcon, wtdat, wtcnt) == (0xb939, 0xfff5, 0xfff5))
+check(f'PMU: bit 24 cleared in DISABLE_WDT and MASK_WDT_RESET only ({disable:#x}, {mask:#x}), RST_STAT left', (stat, disable, mask) == (0x01000000, 0xfeffffff, 0xfeffffff))
+check('it says so on the screen', 'watchdog: resets in 60 s' in log)
+
 # ---- one byte wrong: refused, Android ----
 log = text('bad')
 where, x0, magic = struct.unpack('<QQQ', open(f'{w}/bad.mark', 'rb').read())
 check('a payload with a byte wrong: refused by its sum', 'ITS SUM IS NOT' in log and 'Jumping to XNU' not in log)
 check(f'... and Android started instead, at sboot\'s address ({where:#x})', magic == 0x0a0d401d0a0d401d and where == load)
+wdt = struct.unpack('<3I', open(f'{w}/bad.wdt', 'rb').read())
+pmu = struct.unpack('<3I', open(f'{w}/bad.pmu', 'rb').read())
+check('... with the watchdog and the PMU as they were', wdt[0] == 0xff21 and pmu == (0x01000000, 0xffffffff, 0xffffffff))
 print('emutest_xnu: ALL OK' if ok else 'emutest_xnu: FAILED')
 sys.exit(0 if ok else 1)
 EOF

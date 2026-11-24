@@ -578,6 +578,7 @@ static void run_xnu(struct con *k, struct blk *disk, const struct gpt_info *g)
 	puts_(k, " bytes, boot_args ");
 	hex(k, ba_pa);
 	puts_(k, "\nboot-args: " XNU_BOOT_ARGS "\n");
+	wdt_arm(k, WDT_XNU_SECONDS);           /* from here on a hang resets the phone (wdt.h) */
 	line(k, GREEN, "Jumping to XNU\n");
 	wait_ms(2000);
 	jump_to_kernel(entry_pa, ba_pa);

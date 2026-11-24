@@ -5,6 +5,8 @@
 #   loader/sboot/build.sh [BOARD [IN_BOOT.img OUT.img [PARTITION_SIZE]]]
 #   loader/sboot/build.sh qemu          the same code for QEMU's virt machine (loader/sboot/emutest.sh)
 #   SBOOT_COUNTDOWN_MS=15000 loader/sboot/build.sh a40 ...   a countdown long enough to read the screen
+#   SBOOT_XNU_WDT_S=30 loader/sboot/build.sh a40 ...         the watchdog's time after the jump to XNU (60; 0 = off)
+#   SBOOT_WDT_HANG_S=20 loader/sboot/build.sh a40 ...        a test of the watchdog's reset: Volume Down hangs
 #
 # The panel's values come from devices/BOARD/board.toml ([display]); the keys and the counter, which
 # the schema has no keys for yet, from the table below, each with where it was read.
@@ -32,7 +34,10 @@ a40)
 		-DXNU_BASE=0x880000000ULL -DXNU_SIZE=0x80000000ULL
 		# the payload: the last 96 MiB of this partition (tools/payload-flash.sh's format). NOT DECIDED
 		# for the A40: writing a payload there changes the disk; sboot only reads, and says if none is there
-		-DSBOOT_PAYLOAD_PART="\"${SBOOT_PAYLOAD_PART:-cache}\"" -DSBOOT_PAYLOAD_TAIL=0x6000000ULL)
+		-DSBOOT_PAYLOAD_PART="\"${SBOOT_PAYLOAD_PART:-cache}\"" -DSBOOT_PAYLOAD_TAIL=0x6000000ULL
+		# the watchdog (wdt.h): exynos7885.dts watchdog@10060000, "samsung,exynos8-wdt", OSCCLK 26 MHz;
+		# its syscon, the PMU (system-controller@11c80000)
+		-DWDT_BASE=0x10060000UL -DPMU_BASE=0x11c80000UL -DWDT_CLK_HZ=26000000u)
 	SOC=exynos7904
 	;;
 qemu)
@@ -43,7 +48,9 @@ qemu)
 		-DMMC_BASE=0x92000000UL -DSBOOT_RAMDISK_BASE=0xA0000000UL -DSBOOT_RAMDISK_BLOCKS=65536u
 		# XNU's memory: 1 GB above 4 GB (the test runs QEMU with 8 GB); a payload in a 4 MiB tail
 		-DXNU_BASE=0x100000000ULL -DXNU_SIZE=0x40000000ULL
-		-DSBOOT_PAYLOAD_PART="\"xnupay\"" -DSBOOT_PAYLOAD_TAIL=0x400000ULL)
+		-DSBOOT_PAYLOAD_PART="\"xnupay\"" -DSBOOT_PAYLOAD_TAIL=0x400000ULL
+		# the watchdog and the PMU as RAM the test fills and reads back (the A40's clock, for the same values)
+		-DWDT_BASE=0x93000000UL -DPMU_BASE=0x93100000UL -DWDT_CLK_HZ=26000000u)
 	SOC=exynos7904          # (the device tree XNU gets says the A40's chip: what the test checks)
 	;;
 *)
@@ -91,6 +98,9 @@ CFLAGS=(--target=aarch64-none-elf -ffreestanding -fno-builtin -nostdlib -mgenera
 	-Os -fno-stack-protector -fno-pic -fno-jump-tables -Wall -Wextra -Werror -I"$HERE" -I"$ROOT/build/sboot")
 clang "${CFLAGS[@]}" -c "$HERE/entry.S" -o "$OUT/entry.o"
 [ -z "${SBOOT_COUNTDOWN_MS:-}" ] || DEFS+=(-DCOUNTDOWN_MS="${SBOOT_COUNTDOWN_MS}u")   # a longer one: time to read
+[ -z "${SBOOT_XNU_WDT_S:-}" ] || DEFS+=(-DWDT_XNU_SECONDS="${SBOOT_XNU_WDT_S}u")    # the watchdog after the jump; 0 = off
+# a test build of the reset: Volume Down arms the watchdog for this long and hangs (wdt.h)
+[ -z "${SBOOT_WDT_HANG_S:-}" ] || DEFS+=(-DWDT_HANG_TEST="${SBOOT_WDT_HANG_S}u")
 clang "${CFLAGS[@]}" "${DEFS[@]}" -DSBOOT_BOARD="\"$BOARD\"" -DSBOOT_VERSION="\"$VERSION\"" -c "$HERE/sboot.c" -o "$OUT/sboot.o"
 # -N: text and read-only data packed together, no page alignment between them (one flat image)
 ld.lld -N -Ttext=0 -e _start "$OUT/entry.o" "$OUT/sboot.o" -o "$OUT/sboot.elf"

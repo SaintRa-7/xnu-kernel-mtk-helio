@@ -12,6 +12,8 @@
  *   - the choice: Volume Down held during the countdown asks for XNU (Volume Up would be S-Boot's
  *     recovery): the payload from a partition's tail, XNU's Mach-O, its device tree, boot_args and
  *     the jump (xnu.h). Anything wrong on the way is said, and Android starts instead.
+ *   - the watchdog (wdt.h): why the phone last reset, every boot; armed just before the jump to XNU,
+ *     so that a hang resets the phone and Android comes back
  *
  * The board's values come from build.sh (from devices/NAME/board.toml where it has them). MMU and
  * caches are off: all memory is device memory, every access aligned, no SIMD (-mgeneral-regs-only
@@ -514,6 +516,7 @@ static int core_order_at(int i)
 #define XNU_SERIAL      "HAKIOS0000000000"
 #endif
 
+#include "wdt.h"
 #include "xnu.h"
 
 /* ---- the choice ---- */
@@ -597,6 +600,7 @@ void sboot_main(uint64_t dtb, uint64_t self, uint64_t android, uint64_t android_
 	puts_(&k, " DAT ");
 	hex(&k, rd32(KEY_DAT) & 0xff);
 	putc_(&k, '\n');
+	wdt_report(&k);
 	struct mmc m;
 	struct blk disk;
 	struct gpt_info g;
@@ -604,6 +608,9 @@ void sboot_main(uint64_t dtb, uint64_t self, uint64_t android, uint64_t android_
 	putc_(&k, '\n');
 
 	if (ask(&k)) {
+#ifdef WDT_HANG_TEST
+		wdt_hang_test(&k);                  /* a test build: the watchdog's reset (wdt.h) */
+#endif
 		if (have_disk) {
 			run_xnu(&k, &disk, &g);     /* returns only if XNU cannot be started */
 		} else {
