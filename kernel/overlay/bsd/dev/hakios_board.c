@@ -59,6 +59,26 @@ hakios_board(void)
 	return found;
 }
 
+uint64_t
+hakios_board_mtk_uart(bool *known)
+{
+	DTEntry chosen;
+	const struct hakios_board *board;
+
+	/* (asked before the tree is there, hakios_board() would remember "no board" for good) */
+	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess) {
+		*known = false;
+		return 0;
+	}
+	*known = true;
+	board = hakios_board();
+	/* a Samsung phone's UART is no MediaTek UART: on the A40, 0x11002000 is nothing of the kind */
+	if (board == NULL || strncmp(board->soc, "mt", 2) != 0) {
+		return 0;
+	}
+	return board->platform.uart0;
+}
+
 bool
 hakios_board_has(uint32_t feature)
 {

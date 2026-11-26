@@ -49,19 +49,23 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  
  #include <console/serial_protos.h>
  
-@@ -335,7 +338,11 @@ arm_setup_pre_sign(void)
+@@ -335,7 +338,15 @@ arm_setup_pre_sign(void)
   */
  
  __startup_func
 +/* Bring-up checkpoints, see osfmk/arm64/loader_return.c */
 +extern void loader_checkpoint(uint64_t n);
 +
++#if __ARM_PAN_AVAILABLE__
++unsigned int arm_pan_present;         /* osfmk/arm64/proc_reg.h: set in arm_init(), before PAN's first use */
++#endif
++
  void
 +
  arm_init(
  	boot_args       *args)
  {
-@@ -354,6 +361,7 @@ arm_init(
+@@ -354,6 +365,7 @@ arm_init(
  	const_boot_args = *args;
  	BootArgs = args = &const_boot_args;
  
@@ -69,7 +73,7 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  	cpu_data_init(&BootCpuData);
  #if defined(HAS_APPLE_PAC)
  	/* bootstrap cpu process dependent key for kernel has been loaded by start.s */
-@@ -362,14 +370,19 @@ arm_init(
+@@ -362,14 +374,19 @@ arm_init(
  #endif /* defined(HAS_APPLE_PAC) */
  
  	PE_init_platform(FALSE, args); /* Get platform expert set up */
@@ -89,7 +93,7 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  
  #if (DEVELOPMENT || DEBUG)
  	unsigned long const *platform_stall_ptr = NULL;
-@@ -385,6 +398,7 @@ arm_init(
+@@ -385,6 +402,7 @@ arm_init(
  	}
  
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_ARM_INIT);
@@ -97,7 +101,7 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  
  	chosen = NULL; // Force a re-lookup later on since VM addresses are not final at this point
  	dt_entry_size = 0;
-@@ -422,10 +436,13 @@ arm_init(
+@@ -422,10 +440,13 @@ arm_init(
  	}
  #endif
  
@@ -111,7 +115,7 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  	assert(master_cpu >= 0 && master_cpu <= ml_get_max_cpu_number());
  
  	BootCpuData.cpu_number = (unsigned short)master_cpu;
-@@ -439,11 +456,14 @@ arm_init(
+@@ -439,11 +460,14 @@ arm_init(
  	CpuDataEntries[master_cpu].cpu_data_paddr = (void *)((uintptr_t)(args->physBase)
  	    + ((uintptr_t)&BootCpuData
  	    - (uintptr_t)(args->virtBase)));
@@ -126,7 +130,7 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  
  	/*
  	 * Preemption is enabled for this thread so that it can lock mutexes without
-@@ -452,12 +472,16 @@ arm_init(
+@@ -452,12 +476,16 @@ arm_init(
  	 * preemption level is not really meaningful for the bootstrap thread.
  	 */
  	thread->machine.preemption_count = 0;
@@ -143,7 +147,7 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  
  	/*
  	 * Initialize the timer callout world
-@@ -465,6 +489,7 @@ arm_init(
+@@ -465,6 +493,7 @@ arm_init(
  	timer_call_init();
  
  	cpu_init();
@@ -151,7 +155,14 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  
  	processor_bootstrap();
  
-@@ -514,6 +539,7 @@ arm_init(
+@@ -510,10 +539,13 @@ arm_init(
+ 	PE_parse_boot_argn("immediate_NMI", &force_immediate_debug_halt, sizeof(force_immediate_debug_halt));
+ 
+ #if __ARM_PAN_AVAILABLE__
+-	__builtin_arm_wsr("pan", 1);
++	/* ID_AA64MMFR1_EL1.PAN, bits 23:20: 0 = none (ARMv8.0: the Galaxy A40's cores) */
++	arm_pan_present = ((__builtin_arm_rsr64("ID_AA64MMFR1_EL1") >> 20) & 0xf) != 0;
++	arm_pan_write(1);
  #endif  /* __ARM_PAN_AVAILABLE__ */
  
  	arm_vm_init(xmaxmem, args);
@@ -159,7 +170,7 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  
  	if (debug_boot_arg) {
  		patch_low_glo();
-@@ -527,7 +553,9 @@ arm_init(
+@@ -527,7 +559,9 @@ arm_init(
  
  	/* Setup debugging output. */
  	const unsigned int serial_exists = serial_init();
@@ -169,7 +180,7 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  	kprintf("kprintf initialized\n");
  
  	serialmode = 0;
-@@ -569,6 +597,7 @@ arm_init(
+@@ -569,6 +603,7 @@ arm_init(
  		disableConsoleOutput = FALSE;     /* Allow printfs to happen */
  	}
  	PE_create_console();
@@ -177,7 +188,7 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  
  	/* setup console output */
  	PE_init_printf(FALSE);
-@@ -647,6 +676,7 @@ arm_init(
+@@ -647,6 +682,7 @@ arm_init(
  	 * against string vulnerabilities
  	 */
  	__stack_chk_guard &= ~(0xFFULL << 8);
@@ -185,7 +196,16 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  	machine_startup(args);
  }
  
-@@ -673,6 +703,9 @@ arm_init_cpu(
+@@ -661,7 +697,7 @@ arm_init_cpu(
+ 	cpu_data_t      *cpu_data_ptr)
+ {
+ #if __ARM_PAN_AVAILABLE__
+-	__builtin_arm_wsr("pan", 1);
++	arm_pan_write(1);
+ #endif
+ 
+ #ifdef __arm64__
+@@ -673,6 +709,9 @@ arm_init_cpu(
  
  
  	machine_set_current_thread(cpu_data_ptr->cpu_active_thread);
@@ -195,6 +215,15 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
  
  #if APPLE_ARM64_ARCH_FAMILY
  	configure_late_apple_regs();
+@@ -793,7 +832,7 @@ arm_init_idle_cpu(
+ 	cpu_data_t      *cpu_data_ptr)
+ {
+ #if __ARM_PAN_AVAILABLE__
+-	__builtin_arm_wsr("pan", 1);
++	arm_pan_write(1);
+ #endif
+ 
+ 	machine_set_current_thread(cpu_data_ptr->cpu_active_thread);
 diff --git a/osfmk/arm/model_dep.c b/osfmk/arm/model_dep.c
 --- a/osfmk/arm/model_dep.c
 +++ b/osfmk/arm/model_dep.c
@@ -275,6 +304,24 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  #endif
  }
  
+@@ -13847,7 +13852,7 @@ pmap_test_access(pmap_t pmap, vm_map_address_t va, bool should_fault, bool is_wr
+ 
+ 		/* Disable PAN; pmap shouldn't be the kernel pmap. */
+ #if __ARM_PAN_AVAILABLE__
+-		__builtin_arm_wsr("pan", 0);
++		arm_pan_write(0);
+ #endif /* __ARM_PAN_AVAILABLE__ */
+ 	}
+ 
+@@ -13866,7 +13871,7 @@ pmap_test_access(pmap_t pmap, vm_map_address_t va, bool should_fault, bool is_wr
+ 
+ 	if (pmap != NULL) {
+ #if __ARM_PAN_AVAILABLE__
+-		__builtin_arm_wsr("pan", 1);
++		arm_pan_write(1);
+ #endif /* __ARM_PAN_AVAILABLE__ */
+ 
+ 		pmap_switch(old_pmap);
 diff --git a/osfmk/arm/pmap/pmap.h b/osfmk/arm/pmap/pmap.h
 --- a/osfmk/arm/pmap/pmap.h
 +++ b/osfmk/arm/pmap/pmap.h
@@ -302,6 +349,29 @@ diff --git a/osfmk/arm/pmap/pmap.h b/osfmk/arm/pmap/pmap.h
  #endif /* HAS_APPLE_PAC */
  
  	bool reserved11;
+diff --git a/osfmk/arm64/copyio.c b/osfmk/arm64/copyio.c
+--- a/osfmk/arm64/copyio.c
++++ b/osfmk/arm64/copyio.c
+@@ -86,8 +86,8 @@ static inline void
+ user_access_enable(void)
+ {
+ #if __ARM_PAN_AVAILABLE__
+-	assert(__builtin_arm_rsr("pan") != 0);
+-	__builtin_arm_wsr("pan", 0);
++	assert(arm_pan_read() != 0);
++	arm_pan_write(0);
+ #endif  /* __ARM_PAN_AVAILABLE__ */
+ 
+ }
+@@ -96,7 +96,7 @@ static inline void
+ user_access_disable(void)
+ {
+ #if __ARM_PAN_AVAILABLE__
+-	__builtin_arm_wsr("pan", 1);
++	arm_pan_write(1);
+ #endif  /* __ARM_PAN_AVAILABLE__ */
+ 
+ }
 diff --git a/osfmk/arm64/corecrypto/arm64_isa_compatibility.h b/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
 --- a/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
 +++ b/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
@@ -532,6 +602,115 @@ diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
  }
  
  void
+diff --git a/osfmk/arm64/pcb.c b/osfmk/arm64/pcb.c
+--- a/osfmk/arm64/pcb.c
++++ b/osfmk/arm64/pcb.c
+@@ -168,7 +168,7 @@ machine_switch_context(thread_t old,
+ 	thread_t retval;
+ 
+ #if __ARM_PAN_AVAILABLE__
+-	if (__improbable(__builtin_arm_rsr("pan") == 0)) {
++	if (__improbable(arm_pan_read() == 0)) {
+ 		panic("context switch with PAN disabled");
+ 	}
+ #endif
+@@ -511,7 +511,7 @@ machine_stack_handoff(thread_t old,
+ 	vm_offset_t  stack;
+ 
+ #if __ARM_PAN_AVAILABLE__
+-	if (__improbable(__builtin_arm_rsr("pan") == 0)) {
++	if (__improbable(arm_pan_read() == 0)) {
+ 		panic("stack handoff with PAN disabled");
+ 	}
+ #endif
+diff --git a/osfmk/arm64/platform_tests.c b/osfmk/arm64/platform_tests.c
+--- a/osfmk/arm64/platform_tests.c
++++ b/osfmk/arm64/platform_tests.c
+@@ -1237,7 +1237,7 @@ struct pan_test_thread_args {
+ static void
+ arm64_pan_test_thread(void *arg, wait_result_t __unused wres)
+ {
+-	T_ASSERT(__builtin_arm_rsr("pan") != 0, NULL);
++	T_ASSERT(arm_pan_read() != 0, NULL);
+ 
+ 	struct pan_test_thread_args *args = arg;
+ 
+@@ -1302,7 +1302,7 @@ arm64_pan_test_pan_enabled_fault_handler(arm_saved_state_t * state)
+ 			ml_expect_fault_begin(arm64_pan_test_pan_enabled_fault_handler, far);
+ 			pan_fault_value = *(volatile char *)far;
+ 			ml_expect_fault_end();
+-			__builtin_arm_wsr("pan", 1); // turn PAN back on after the nested exception cleared it for this context
++			arm_pan_write(1); // turn PAN back on after the nested exception cleared it for this context
+ 		}
+ 		// this fault address is used for PAN test
+ 		// disable PAN and rerun
+@@ -1332,7 +1332,7 @@ arm64_pan_test_pan_disabled_fault_handler(arm_saved_state_t * state)
+ 		ml_expect_fault_begin(arm64_pan_test_pan_enabled_fault_handler, pan_test_addr);
+ 		pan_fault_value = *(volatile char *)pan_test_addr;
+ 		ml_expect_fault_end();
+-		__builtin_arm_wsr("pan", 1); // turn PAN back on after the nested exception cleared it for this context
++		arm_pan_write(1); // turn PAN back on after the nested exception cleared it for this context
+ 		add_saved_state_pc(state, 4);
+ 
+ 		retval = true;
+@@ -1352,7 +1352,7 @@ arm64_pan_test()
+ 
+ 	T_ASSERT((__builtin_arm_rsr("SCTLR_EL1") & SCTLR_PAN_UNCHANGED) == 0, "SCTLR_EL1.SPAN must be cleared");
+ 
+-	T_ASSERT(__builtin_arm_rsr("pan") != 0, NULL);
++	T_ASSERT(arm_pan_read() != 0, NULL);
+ 
+ 	pan_exception_level = 0;
+ 	pan_fault_value = 0xDE;
+@@ -1395,7 +1395,7 @@ arm64_pan_test()
+ 
+ 	T_ASSERT(pan_exception_level == 2, NULL);
+ 
+-	T_ASSERT(__builtin_arm_rsr("pan") == 0, NULL);
++	T_ASSERT(arm_pan_read() == 0, NULL);
+ 
+ 	T_ASSERT(pan_fault_value == *(char *)priv_addr, NULL);
+ 
+@@ -1411,7 +1411,7 @@ arm64_pan_test()
+ 
+ 	T_ASSERT(pan_exception_level == 2, NULL);
+ 
+-	T_ASSERT(__builtin_arm_rsr("pan") == 0, NULL);
++	T_ASSERT(arm_pan_read() == 0, NULL);
+ 
+ 	T_ASSERT(pan_fault_value == *(char *)priv_addr, NULL);
+ 
+@@ -1419,7 +1419,7 @@ arm64_pan_test()
+ 
+ 	pan_ro_addr = 0;
+ 
+-	__builtin_arm_wsr("pan", 1);
++	arm_pan_write(1);
+ 
+ 	mp_enable_preemption();
+ 
+diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -515,6 +515,18 @@
+ #define PSR64_KERNEL_STANDARD   (DAIF_STANDARD_DISABLE | PSR64_MODE_RW_64 | PSR64_MODE_EL1 | PSR64_MODE_SP0 | PSR64_SSBS_KRN_DEFAULT)
+ #if __ARM_PAN_AVAILABLE__
+ #define PSR64_KERNEL_DEFAULT    (PSR64_KERNEL_STANDARD | PSR64_PAN)
++#if !defined(__ASSEMBLER__) && defined(XNU_KERNEL_PRIVATE)
++/*
++ * HakiOS: PAN is ARMv8.1, and a board config that has it (__ARM_PAN_AVAILABLE__) can still meet a core
++ * without it: the Galaxy A40's Cortex-A53 and -A73 are ARMv8.0, and "msr pan" is undefined there (its
++ * first panic, 2026-11-26). arm_init() sets this from ID_AA64MMFR1_EL1.PAN before PAN's first use; where
++ * there is none, PAN reads as on (what the checks of it want) and writes do nothing. (In SPSR, PAN's
++ * bit is RES0 on ARMv8.0 and ignored.)
++ */
++extern unsigned int arm_pan_present;
++#define arm_pan_write(v)        do { if (arm_pan_present) { __builtin_arm_wsr("pan", (v)); } } while (0)
++#define arm_pan_read()          (arm_pan_present ? __builtin_arm_rsr("pan") : 1u)
++#endif /* !__ASSEMBLER__ && XNU_KERNEL_PRIVATE */
+ #else
+ #define PSR64_KERNEL_DEFAULT    PSR64_KERNEL_STANDARD
+ #endif
 diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
 --- a/osfmk/arm64/start.s
 +++ b/osfmk/arm64/start.s
@@ -906,27 +1085,100 @@ diff --git a/pexpert/arm/pe_fiq.c b/pexpert/arm/pe_fiq.c
 diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
 --- a/pexpert/arm/pe_kprintf.c
 +++ b/pexpert/arm/pe_kprintf.c
-@@ -29,6 +29,8 @@ SECURITY_READ_ONLY_LATE(bool) enable_dklog_serial_output = false;
+@@ -29,6 +29,9 @@ SECURITY_READ_ONLY_LATE(bool) enable_dklog_serial_output = false;
  static SIMPLE_LOCK_DECLARE(kprintf_lock, 0);
  
  static void serial_putc_crlf(char c);
 +extern void loader_log_putc(char c);
 +extern void mt6577_uart_putc(char c);
++extern bool pe_serial_is_loader_log;    /* pe_serial.c: then uart_putc() is what writes loader_log */
  
  __startup_func
  static void
-@@ -158,8 +160,11 @@ serial_putc_crlf(char c)
+@@ -158,8 +161,13 @@ serial_putc_crlf(char c)
  {
  	if (c == '\n') {
  		uart_putc('\r');
 +		mt6577_uart_putc('\r');
++	}
++	if (!pe_serial_is_loader_log) {
++		loader_log_putc(c);
  	}
-+	loader_log_putc(c);
  	uart_putc(c);
 +	mt6577_uart_putc(c);
  }
  
  void
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -679,6 +679,54 @@ SECURITY_READ_ONLY_LATE(static struct pe_serial_functions) vmapple_uart_serial_f
+ 
+ #endif /* VMAPPLE_UART */
+ 
++/*
++ * HakiOS: a board with a UART the kernel has no driver for (the Galaxy A40's Exynos one: "serial-exynos"
++ * in the device tree sboot makes). The console still needs a serial port to write to -- without one
++ * serial_init() fails and everything printed is lost --, so this one writes into loader_log only
++ * (osfmk/arm64/loader_return.c), which sboot reads from RAM after the watchdog's reset.
++ */
++extern void loader_log_putc(char c);
++bool pe_serial_is_loader_log;   /* pe_kprintf.c: kprintf's own copy into loader_log would be a second one */
++
++static void
++loader_log_serial_init(void)
++{
++}
++
++static unsigned int
++loader_log_serial_transmit_ready(void)
++{
++	return 1;
++}
++
++static void
++loader_log_serial_transmit_data(uint8_t c)
++{
++	loader_log_putc((char)c);
++}
++
++static unsigned int
++loader_log_serial_receive_ready(void)
++{
++	return 0;
++}
++
++static uint8_t
++loader_log_serial_receive_data(void)
++{
++	return 0;
++}
++
++SECURITY_READ_ONLY_LATE(static struct pe_serial_functions) loader_log_serial_functions =
++{
++	.init = loader_log_serial_init,
++	.transmit_ready = loader_log_serial_transmit_ready,
++	.transmit_data = loader_log_serial_transmit_data,
++	.receive_ready = loader_log_serial_receive_ready,
++	.receive_data = loader_log_serial_receive_data,
++	.device = SERIAL_UNKNOWN
++};
++
+ /*****************************************************************************/
+ 
+ /**
+@@ -897,6 +945,11 @@ serial_init(void)
+ 	}
+ #endif /* APPLE_UART */
+ 
++	if (gPESF == NULL && SecureDTFindEntry("name", "serial-exynos", &entryP) == kSuccess) {
++		register_serial_functions(&loader_log_serial_functions);
++		pe_serial_is_loader_log = true;
++	}
++
+ 	if (gPESF == NULL) {
+ 		return 0;
+ 	}
 diff --git a/pexpert/pexpert/arm64/BCM2837.h b/pexpert/pexpert/arm64/BCM2837.h
 --- a/pexpert/pexpert/arm64/BCM2837.h
 +++ b/pexpert/pexpert/arm64/BCM2837.h

@@ -55,20 +55,44 @@ vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 #define MT6768_UART_LSR_DR      0x01
 
 static vm_offset_t gMT6577UartBase = 0;
+static bool gMT6577UartAbsent = false;      /* not a MediaTek board: never touch the address */
 
 extern "C" {
+uint64_t hakios_board_mtk_uart(bool *known);
+
+/*
+ * Only on a MediaTek board the loader named, at that board's UART (its soc file's uart0;
+ * MT6768_UART_PADDR on the first phone). Before this, every board got 0x11002000 written: on the
+ * Galaxy A40 (Exynos 7904) nothing of the kind is there, and each character waited for a bit that
+ * never came.
+ */
 void
 mt6577_uart_init(void)
 {
-	if (gMT6577UartBase == 0) {
-		gMT6577UartBase = ml_io_map(MT6768_UART_PADDR, 0x1000);
+	bool known = false;
+	uint64_t paddr;
+
+	if (gMT6577UartBase != 0 || gMT6577UartAbsent) {
+		return;
 	}
+	paddr = hakios_board_mtk_uart(&known);
+	if (!known) {
+		return;                             /* the device tree isn't there yet: ask again later */
+	}
+	if (paddr == 0) {
+		gMT6577UartAbsent = true;
+		return;
+	}
+	gMT6577UartBase = ml_io_map(paddr, 0x1000);
 }
 
 void
 mt6577_uart_putc(char c)
 {
 	if (gMT6577UartBase == 0) {
+		if (gMT6577UartAbsent) {
+			return;
+		}
 		mt6577_uart_init();
 		if (gMT6577UartBase == 0) {
 			return;
@@ -268,7 +292,7 @@ IOService *
 GenericARMPE::probe(IOService * provider, SInt32 * score)
 {
 	mt6577_uart_init();
-	mt6577_uart_puts("[GenericARMPE] Early console initialized on MediaTek MT6577 UART (0x11002000)\n");
+	mt6577_uart_puts("[GenericARMPE] Early console on the MediaTek MT6577 UART (MediaTek boards only)\n");
 
 	/*
 	 * IODTPlatformExpert::probe() wants an IONameMatch against the root

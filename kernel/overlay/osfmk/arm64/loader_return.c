@@ -125,15 +125,38 @@ loader_log_line(const char *line)
 	__builtin_arm_wsr64("DAIF", daif);
 }
 
+/*
+ * The log, and its three counters, written back from the data cache to RAM: [from, to) of loader_log.
+ * For a loader that reads the log from RAM after a reset (sboot on the Galaxy A40: the watchdog's reset
+ * keeps RAM but not the caches), without a return stub to hand it to. On the A40 the first panic left
+ * 31 bytes of the log in RAM and the rest in the cache (2026-11-25).
+ */
+static void
+loader_log_writeback(uint32_t from, uint32_t to)
+{
+	for (uintptr_t p = ((uintptr_t)loader_log + from) & ~63UL; p < (uintptr_t)loader_log + to; p += 64) {
+		__asm__ volatile ("dc cvac, %0" : : "r" (p) : "memory");
+	}
+	__asm__ volatile ("dc cvac, %0" : : "r" (&loader_log_len) : "memory");
+	__asm__ volatile ("dc cvac, %0" : : "r" (&loader_log_ring_at) : "memory");
+	__asm__ volatile ("dc cvac, %0" : : "r" (&loader_log_wrapped) : "memory");
+	__asm__ volatile ("dsb sy" : : : "memory");
+}
+
 static void
 loader_log_put_locked(char c)
 {
+	uint32_t at;
+
 	if (loader_log_linear || loader_log_len < LOADER_LOG_HEAD) {
-		if (loader_log_len < LOADER_LOG_SIZE) {
-			loader_log[loader_log_len++] = c;
+		if (loader_log_len >= LOADER_LOG_SIZE) {
+			return;
 		}
+		at = loader_log_len;
+		loader_log[loader_log_len++] = c;
 	} else {
-		loader_log[LOADER_LOG_HEAD + loader_log_ring_at] = c;
+		at = LOADER_LOG_HEAD + loader_log_ring_at;
+		loader_log[at] = c;
 		if (++loader_log_ring_at == LOADER_LOG_RING) {
 			loader_log_ring_at = 0;
 			loader_log_wrapped = true;
@@ -141,6 +164,11 @@ loader_log_put_locked(char c)
 		if (!loader_log_wrapped) {
 			loader_log_len = LOADER_LOG_HEAD + loader_log_ring_at;
 		}
+	}
+	/* each whole line to RAM as it ends (its last 256 bytes: a line is rarely longer), so that a
+	 * kernel that hangs leaves its last lines where a loader can read them after the reset */
+	if (c == '\n') {
+		loader_log_writeback(at > 255 ? at - 255 : 0, at + 1);
 	}
 }
 
@@ -226,7 +254,13 @@ loader_jump(uint64_t reason, uint64_t code)
 	uint64_t tcr, t0sz;
 	uint32_t own_core = 0;
 
-	if (stub == 0 || loader_return_entered) {
+	if (stub == 0) {
+		/* no loader to return to (sboot): it reads the log from RAM after the watchdog's reset,
+		 * so all of it goes there now, whatever happens next */
+		loader_log_writeback(0, LOADER_LOG_SIZE);
+		return;
+	}
+	if (loader_return_entered) {
 		return;
 	}
 

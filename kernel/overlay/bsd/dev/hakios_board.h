@@ -96,6 +96,12 @@ struct hakios_board {
 const struct hakios_board *hakios_board(void);
 /* Has this board the feature (HAKIOS_HAS_*)? False on a board that is not known. */
 bool hakios_board_has(uint32_t feature);
+/*
+ * The MediaTek UART the console also writes to (iokit/Kernel/GenericARMPE.cpp): its physical address
+ * on a MediaTek board the loader named, 0 on any other board or none. *known is false while the device
+ * tree can't be read yet (the first kprintf comes before it): then nothing is decided, or cached.
+ */
+uint64_t hakios_board_mtk_uart(bool *known);
 /* hakios_board_has(), and when it has not, a line that names the feature the board file would have to
  * list: for a driver whose boot argument asked for it. */
 bool hakios_board_wants(uint32_t feature, const char *driver);

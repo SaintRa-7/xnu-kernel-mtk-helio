@@ -191,6 +191,64 @@ diff --git a/osfmk/kern/percpu.h b/osfmk/kern/percpu.h
  
  #pragma mark - implementation details
  
+diff --git a/osfmk/kern/printf.c b/osfmk/kern/printf.c
+--- a/osfmk/kern/printf.c
++++ b/osfmk/kern/printf.c
+@@ -908,6 +908,22 @@ vprintf(const char *fmt, va_list ap)
+ 	return vprintf_internal(fmt, ap, __builtin_return_address(0));
+ }
+ 
++/*
++ * HakiOS: a panic before debug_log_init() and PE_init_kprintf() -- no panic buffer, no kprintf, no
++ * console: arm_vm_init() and before -- would have its text dropped. loader_log keeps it, for the loader
++ * (the Galaxy A40's first panics were of this kind, 2026-11-26: only "MACH Reboot" was left). Only
++ * where neither kprintf nor a serial console takes the character already, so that it is there once.
++ */
++extern void loader_log_putc(char c);     /* osfmk/arm64/loader_return.c */
++
++static void
++consdebug_early(char c)
++{
++	if (debug_buf_size == 0 && !console_is_serial()) {
++		loader_log_putc(c);
++	}
++}
++
+ void
+ consdebug_putc(char c)
+ {
+@@ -917,8 +933,10 @@ consdebug_putc(char c)
+ 
+ 	debug_putc(c);
+ 
+-	if (!console_is_serial() && !disable_serial_output) {
++	if (!console_is_serial() && !disable_serial_output && PE_kputc != NULL) {
+ 		PE_kputc(c);
++	} else {
++		consdebug_early(c);
+ 	}
+ }
+ 
+@@ -931,8 +949,10 @@ consdebug_putc_unbuffered(char c)
+ 
+ 	debug_putc(c);
+ 
+-	if (!console_is_serial() && !disable_serial_output) {
++	if (!console_is_serial() && !disable_serial_output && PE_kputc != NULL) {   /* (none before PE_init_kprintf()) */
+ 		PE_kputc(c);
++	} else {
++		consdebug_early(c);
+ 	}
+ }
+ 
+@@ -940,6 +960,7 @@ void
+ consdebug_log(char c)
+ {
+ 	debug_putc(c);
++	consdebug_early(c);
+ }
+ 
+ /*
 diff --git a/osfmk/kern/sched.h b/osfmk/kern/sched.h
 --- a/osfmk/kern/sched.h
 +++ b/osfmk/kern/sched.h

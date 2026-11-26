@@ -630,10 +630,25 @@ gic_v3_irq_cpu_init(void)
 		    prop_size >= 4 * sizeof(uint64_t)) {
 			uint64_t const *reg = prop;
 			vm_offset_t soc_base = pe_arm_get_soc_base_phys();
+			uint64_t io_size = 0x01000000ULL;
+			DTEntry arm_io;
+			void const *ranges;
+			unsigned int ranges_size;
 
-			dist_paddr = (reg[0] >= 0x01000000ULL) ? reg[0] : (soc_base + reg[0]);
+			/*
+			 * reg is an offset in /arm-io's window (the loaders write it so: loader/mtkloader.c,
+			 * loader/sboot/xnu.h), unless it lies beyond the window: then it's taken as an address.
+			 * The window's size is /arm-io's ranges[2]. (A fixed 16 MB here took the Galaxy A40's
+			 * 0x2301000 for an address: an external abort at its first access, 2026-11-26.)
+			 */
+			if (SecureDTLookupEntry(NULL, "/arm-io", &arm_io) == kSuccess &&
+			    SecureDTGetProperty(arm_io, "ranges", &ranges, &ranges_size) == kSuccess &&
+			    ranges_size >= 3 * sizeof(uint64_t) && ((uint64_t const *)ranges)[2] != 0) {
+				io_size = ((uint64_t const *)ranges)[2];
+			}
+			dist_paddr = (reg[0] >= io_size) ? reg[0] : (soc_base + reg[0]);
 			dist_size = reg[1];
-			redist_paddr = (reg[2] >= 0x01000000ULL) ? reg[2] : (soc_base + reg[2]);
+			redist_paddr = (reg[2] >= io_size) ? reg[2] : (soc_base + reg[2]);
 			redist_size = reg[3];
 			if (SecureDTGetProperty(entry, "compatible", &prop, &prop_size) == kSuccess) {
 				gic_v2 = gic_dt_is_v2(prop, prop_size);
@@ -655,6 +670,11 @@ gic_v3_irq_cpu_init(void)
 			panic("gic: cannot map the distributor/%s (GICD=0x%llx, 0x%llx)",
 			    gic_v2 ? "CPU interface" : "redistributor", dist_paddr, redist_paddr);
 		}
+		/* before the first access: if that one faults (the Galaxy A40's first run that got this far
+		 * ended in an external abort here or near, 2026-11-26), the panic's far is one of these */
+		kprintf("gic: %s: distributor 0x%llx+0x%llx at %p, %s 0x%llx+0x%llx at %p\n", gic_v2 ? "v2" : "v3",
+		    dist_paddr, dist_size, (void *)gicd_base, gic_v2 ? "CPU interface" : "redistributors",
+		    redist_paddr, redist_size, (void *)(gic_v2 ? gicc_base : gicr_base));
 	} else if (gic_v2 ? gic_v2_cpu[cpu].target != 0 : gicr_cpu_base[cpu] != 0) {
 		return;
 	}
