@@ -1,0 +1,61 @@
+# Samsung Galaxy A40 (SM-A405FN). Values from Samsung's A40 kernel source
+# (kevios12/android_kernel_samsung_universal7885, branch Nameless), checked against one phone on
+# 2026-11-24: SM-A405FN, bootloader A405FNXXU4CWC3, CherishOS 4.12 (Android 13, kernel 4.4.302-p6),
+# 4 GB DRAM. Read over adb under Android without root, then as root under TWRP 3.7.0 (live tree,
+# /proc/iomem). "phone:" in a comment = seen on that phone; anything else is still from source.
+# tools/devicetree.py on the live tree agrees with soc/exynos7904.toml in every key it reads.
+# [loader], [ramoops] and [fbdiag] stay commented out until the loader can use them (see README.md).
+
+name = "a40"
+description = "Samsung Galaxy A40 (SM-A405F)"
+soc = "exynos7904"
+
+# None yet: every feature the kernel knows is a MediaTek driver.
+features = []
+
+# The panel and the framebuffer Samsung's bootloader (S-Boot, not LK) hands over.
+[display]
+fb_base = 0xEC000000                # phone: /proc/cmdline s3cfb.bootloaderfb=0xec000000; reserved-memory framebuffer@0xEC000000
+fb_size = 0x1400000                 # reserved-memory fb_handover, exynos7885-rmem.dtsi (20 MB): size not readable without root
+fb_pitch = 4320                     # phone, fbtest: bands written with this pitch came out straight (1080 x 4, no padding)
+# phone, fbtest 2026-11-24: 32-bit words 0xFFFF0000, 0xFF00FF00, 0xFF0000FF showed red, green, blue:
+# the framebuffer is ARGB8888 (bytes B, G, R, A in memory), live and shown at S-Boot's hand-over.
+width = 1080                        # phone: wm size 1080x2340; touch ABS_MT_POSITION_X max 1079
+height = 2340                       # phone: touch ABS_MT_POSITION_Y max 2339. S6E8FC0 AMOLED, video mode, 60 Hz
+
+# What the loader needs. Read as root under TWRP 3.7.0 (phone/twrp/: a40-live.dtb, iomem.txt):
+# [loader]
+# kernel_load = ?      phone, sboot 2026-11-24: S-Boot entered boot's "kernel" at 0x8015c000 (TWRP's was at
+#                      0x8013c000 in /proc/iomem): not base + 0x80000, S-Boot chooses it (kaslr_region=
+#                      0x1000@0x80001000). There is no fixed value to give here: loader/sboot finds its
+#                      own address at run time. The boot image header's 0x10000000 + 0x8000 is not DRAM.
+#                      S-Boot's device tree was at 0x8a000000 (160768 bytes) in the same run.
+# xnu_base, xnu_size   free DRAM. phone, live tree (S-Boot's sizes) = /proc/iomem System RAM:
+#                        0x80000000 + 0x3bc00000 (to 0xbbbfffff; the source tree says 0x3da00000)
+#                        0xc0000000 + 0x40000000
+#                        0x880000000 + 0x80000000 (2 GB above 4 GB)
+#                      Keep clear of, phone, live tree's reserved-memory (where it differs from source, said so):
+#                        0x80000000+0x1000 sec_debug_magic, 0xB8000000+0x200000 TIMA,
+#                        0xC0000000+0x80000 seclog, 0xE0000000+0xD00000 memreserve (source; /memreserve/ is
+#                        not visible in /sys/firmware/fdt's nodes), 0xE9000000+0x400000 Wi-Fi/BT,
+#                        0xE9400000+0x400000 ABOX, 0xEC000000+0x1400000 framebuffer,
+#                        0xF5400000+0x7800000 modem (source: 0x8800000),
+#                        0xFCC00000+0x2000000 CP log (source: 0xFDC00000), 0xFFC00000+0x400000 GNSS,
+#                        and the ion pools crypto, video_stream, btabox_rmem (placed by the kernel, no fixed address).
+#                      phone, /proc/cmdline only (not in the source tree):
+#                        0x80001000+0x1000 kaslr_region, 0x91200000 ess_setup (Exynos snapshot),
+#                        0x9150a000+0x40000 sec_avc_log, 0x9154c000+0x40000 sec_tsp_log,
+#                        0x9158e000+0x10000 sec_summary_log, 0x915a0000+0x100000 sec_debug,
+#                        0x916a2000+0x10000 auto_summary_log.
+# core_order = [0, 6, 7, 1, 2, 3, 4, 5]   phone: /proc/cpuinfo cpu0-5 part 0xd03 (A53), cpu6-7 0xd09 (A73);
+#                      /cpus has cpu@0 cpu@1 cpu@100..103 cpu@200 cpu@201, as soc/exynos7904.toml mpidr says
+# system_partition     yours to choose. phone: a 119 GB microSD card is in (mounted as 785C-1D1B):
+#                      proposed home of the system image, so userdata (mmcblk0p32, 50 GB) is never cut.
+#
+# [ramoops]: phone: no ramoops/pstore node in the live tree; /sys/fs/pstore was empty under TWRP and
+# /proc/last_kmsg does not exist (Android and TWRP). console=ram is Samsung's own RAM console. Nothing
+# that survives a reset has been found yet: the candidates are seclog at 0xC0000000 (0x80000) and the
+# sec_debug buffers at 0x915a0000, or a framebuffer console (as a5xelte did).
+
+[boot]
+android_device = "a40"              # phone: getprop ro.product.device
