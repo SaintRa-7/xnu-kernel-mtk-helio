@@ -8,7 +8,9 @@
 # Checked: the stand-in ran at its entry with x0 = boot_args; every boot_args field; the device tree,
 # node by node; the root (md0) byte for byte; the watchdog armed for 60 s and the PMU letting its reset
 # through (wdt.h: both are RAM here, filled as a phone's might be); sboot's log kept in RAM before the
-# jump, and a kept log shown at the next boot, then cleared, a damaged one refused (prevlog.h). Then again with one byte of the payload wrong: sboot has
+# jump, and a kept log shown at the next boot, then cleared, a damaged one refused (prevlog.h); where
+# XNU's loader_log is, from the stand-in's symbol table, kept before the jump, and after a reset a log
+# put there shown, its end found though its counter says 0 (xnulog.h). Then again with one byte of the payload wrong: sboot has
 # to refuse it by its sum and start Android.
 #   loader/sboot/emutest_xnu.sh
 set -euo pipefail
@@ -59,9 +61,19 @@ seg = struct.pack('<II16sQQQQIIII', 0x19, 72, b'__TEXT', VM, 0x8000, 0x4000, len
 state = [0] * 33
 state[32] = VM
 thread = struct.pack('<IIII', 0x5, 16 + 33 * 8 + 8, 6, 68) + struct.pack('<33Q', *state) + struct.pack('<II', 0, 0)
-cmds = seg + thread
-macho = struct.pack('<IIIIIIII', 0xfeedfacf, 0x0100000c, 0, 2, 2, len(cmds), 0, 0) + cmds
-macho += b'\0' * (0x4000 - len(macho)) + code
+SYMS = {'_loader_log': VM + 0x100000, '_loader_log_len': VM + 0xf0000, '_loader_log_ring_at': VM + 0xf0004,
+        '_loader_log_wrapped': VM + 0xf0008, '_loader_logger_not_this': VM + 0xe0000, '_other': VM}
+body = code + b'\0' * (-len(code) % 8)
+symoff = 0x4000 + len(body)
+strtab = b'\0'
+nl = b''
+for name, value in SYMS.items():
+    nl += struct.pack('<IBBHQ', len(strtab), 0xf, 1, 0, value)
+    strtab += name.encode() + b'\0'
+symtab = struct.pack('<IIIIII', 0x2, 24, symoff, len(SYMS), symoff + len(nl), len(strtab))
+cmds = seg + thread + symtab
+macho = struct.pack('<IIIIIIII', 0xfeedfacf, 0x0100000c, 0, 2, 3, len(cmds), 0, 0) + cmds
+macho += b'\0' * (0x4000 - len(macho)) + body + nl + strtab
 open(f'{w}/kernel.macho', 'wb').write(macho)
 open(f'{w}/root.apfs', 'wb').write(os.urandom(65536 + 1234))        # (not a multiple of a page)
 subprocess.run([sys.executable, '-I', f'{root}/loader/mkpayload.py', '-o', f'{w}/payload.bin',
@@ -117,6 +129,21 @@ def prevlog(text, path, damage=False):
 kept = ''.join(f'line {i} of the boot before\n' for i in range(1, 13)) + 'XNU: the last words'
 prevlog(kept.encode(), f'{w}/prev.bin')
 prevlog(kept.encode(), f'{w}/prev-bad.bin', damage=True)
+open(f'{w}/xsym.bin', 'wb').write(b'SBOOTSYM' + struct.pack('<4Q', SYMS['_loader_log'], SYMS['_loader_log_len'],
+                                                       SYMS['_loader_log_ring_at'], SYMS['_loader_log_wrapped']))
+# ... ending as a panic's does: a stackshot's binary lines among the text (left out on the screen)
+# ... with an early panic's text in it (before XNU's panic buffer: only here), shown first
+xpanic = ['panic(cpu 0 caller 0xfffffff007414e80): Kernel data abort. at pc 0xfffffff0074c0de0, lr 0x1',
+          '\x80\x81 binary in the panic',
+          '  x0:  0x0000000000000000 x1:  0x0000000000000001'] + [f'  regs {i}' for i in range(20)]
+open(f'{w}/xlog.bin', 'wb').write(''.join(f'xnu: line {i} of its console\n' for i in range(1, 11)).encode() +
+                                  '\n'.join(xpanic).encode('latin-1') + b'\n' +
+                                  ''.join(f'xnu: line {i} of its console\n' for i in range(11, 29)).encode() +
+                                  b'\x93\x01binary\xff\xfe stackshot\n\x00\x05\x80\x81\n' +
+                                  b'xnu: line 29 of its console\n\x9a\x9b\x9c\nxnu: line 30 of its console\n')
+# pram after a panic: the embedded_panic_header's magic, something printable in the header, then the text
+panic = 'panic(cpu 0 caller 0xfffffff007123456): a test panic @sboot.c:1\n' + ''.join(f'frame {i}\n' for i in range(20))
+open(f'{w}/pram.bin', 'wb').write(struct.pack('<I', 0x46554e4b) + b'\0' * 60 + b'20F66 os version' + b'\0' * 176 + panic.encode())
 
 # the boot image: sboot in front of the Android stand-in (pack.py, as for the phone)
 k = open(f'{w}/android.bin', 'rb').read()
@@ -145,10 +172,11 @@ run() {   # NAME DISK [RST_STAT [KEPT_LOG]]: Volume Down held; leaves NAME.log, 
 	      # memory from +0x3000000), NAME.wdt, NAME.pmu, NAME.prev (the kept log's place, after)
 	local name=$1 image=$2 rst=${3:-0} prev=()
 	[ -z "${4:-}" ] || prev=(-device loader,file="$4",addr=$PREV,force-raw=on)
+	shift $(( $# < 4 ? $# : 4 ))          # the rest: more of QEMU's loader devices (what a reset left in RAM)
 	(sleep 14; echo "pmemsave $LOG 0x4000 \"$W/$name.log\""; echo "pmemsave 0x90000000 24 \"$W/$name.mark\"";
 	 echo "pmemsave $((XNU_BASE + 0x3000000)) 0x200000 \"$W/$name.xnu\"";
 	 echo "pmemsave 0x93000000 12 \"$W/$name.wdt\""; echo "pmemsave 0x93100404 12 \"$W/$name.pmu\"";
-	 echo "pmemsave $PREV 0x4010 \"$W/$name.prev\""; sleep 3; echo q) |
+	 echo "pmemsave $PREV 0x4010 \"$W/$name.prev\""; echo "pmemsave $((PREV + 0x40000)) 40 \"$W/$name.sym\""; sleep 3; echo q) |
 		timeout 60 qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a53 -smp 8 -m 8G -display none -serial none \
 		-monitor stdio \
 		-device loader,file="$W/blob.bin",addr=$LOAD,force-raw=on \
@@ -158,13 +186,17 @@ run() {   # NAME DISK [RST_STAT [KEPT_LOG]]: Volume Down held; leaves NAME.log, 
 		-device loader,addr=0x93000000,data=0xff21,data-len=4 \
 		-device loader,addr=0x93100404,data=$rst,data-len=4 \
 		-device loader,addr=0x93100408,data=0xffffffff,data-len=4 \
-		-device loader,addr=0x9310040c,data=0xffffffff,data-len=4 "${prev[@]}" \
+		-device loader,addr=0x9310040c,data=0xffffffff,data-len=4 "${prev[@]}" "$@" \
 		-device loader,addr=0x40200000,cpu-num=0 > "$W/$name.qemu" 2>&1 || true
 	[ -f "$W/$name.log" ] || { echo "emutest_xnu: QEMU wrote nothing ($name):"; tail -20 "$W/$name.qemu"; exit 1; }
 }
 run good "$W/disk.img"
 run bad "$W/disk-bad.img" 0 "$W/prev-bad.bin"           # (and a kept log that is damaged)
-run afterwdt "$W/disk.img" 0x01000000 "$W/prev.bin"    # the last reset was the watchdog's: Android, key held or not
+run afterwdt "$W/disk.img" 0x01000000 "$W/prev.bin" \
+	-device loader,file="$W/xsym.bin",addr=$((PREV + 0x40000)),force-raw=on \
+	-device loader,file="$W/xlog.bin",addr=$((XNU_BASE + 0x3104000)),force-raw=on \
+	-device loader,file="$W/pram.bin",addr=$((XNU_BASE + 0x40000000 - 0x100000)),force-raw=on
+	# the last reset was the watchdog's: Android, key held or not; and XNU's log in RAM
 
 python3 -I - "$W" "$LOAD" "$XNU_BASE" << 'EOF'
 import struct, sys
@@ -206,7 +238,7 @@ check('virtBase 0xfffffff004000000, physBase XNU_BASE', virt == VIRT and phys ==
 check(f'memSize 1 GB less the kept 1 MB ({memsize:#x})', memsize == 0x40000000 - 0x100000)
 check('topOfKernelData = boot_args + 16 KB', top == x0 + 0x4000)
 check('video: 0xEC000000, 4320 a row, 1080 x 2340, 32 bits, text console', (vbase, vrow, vw, vh, vdepth, vdisp) == (0xEC000000, 4320, 1080, 2340, 32, 0))
-check(f'boot-args "{cmdline}"', cmdline == 'debug=0x8 serial=0 rd=md0 -v cpus=1')
+check(f'boot-args "{cmdline}"', cmdline == 'debug=0x8 serial=3 rd=md0 -v cpus=1')
 check(f'the kernel\'s code is at the entry', at(where, 16) == open(f'{w}/xnu.bin', 'rb').read()[:16])
 
 # the device tree, Apple's format: node = u32 nprops, u32 nchildren, props {char name[32]; u32 len; data, 4-aligned}, children
@@ -245,7 +277,8 @@ check('arm-io: ranges 0 -> 0x10000000 + 0x5000000', struct.unpack('<3Q', io['pro
 g = io['kids']['gic']['props']
 check('arm-io/gic: arm,gic-400, distributor +0x2301000, CPU interface +0x2302000', s(g['compatible']) == 'arm,gic-400' and
       struct.unpack('<4Q', g['reg']) == (0x2301000, 0x1000, 0x2302000, 0x2000))
-check('arm-io/uart0: +0x3820000', struct.unpack('<2Q', io['kids']['uart0']['props']['reg'])[0] == 0x3820000)
+check('arm-io/serial-exynos: +0x3820000, and no node named uart0 (XNU would drive it as a PL011)',
+      struct.unpack('<2Q', io['kids']['serial-exynos']['props']['reg'])[0] == 0x3820000 and 'uart0' not in io['kids'])
 check('product (and haptics): the identity\'s properties', len(tree['kids']['product']['props']) > 50 and 'haptics' in tree['kids']['product']['kids'])
 check('pram: the last 1 MB, 512 KB', struct.unpack('<2Q', tree['kids']['pram']['props']['reg']) == (base + 0x40000000 - 0x100000, 0x80000))
 
@@ -265,6 +298,11 @@ for b in kept:
 check('no log kept from the boot before, said so', 'no log kept from the boot before' in log)
 check(f'its log kept for the next boot: "SBOOTPRV", {n} bytes, the sum right', prev[:8] == b'SBOOTPRV' and hh == h)
 check('... the screen\'s text to "Jumping to XNU", byte for byte', kept.decode() == log and log.endswith('Jumping to XNU\n'))
+rec = open(f'{w}/good.sym', 'rb').read()
+check('where XNU\'s log is, from its symbols, kept for after a reset ("SBOOTSYM", the four addresses)',
+      rec[:8] == b'SBOOTSYM' and struct.unpack('<4Q', rec[8:40]) == (0xfffffff007104000, 0xfffffff0070f4000, 0xfffffff0070f4004, 0xfffffff0070f4008))
+check('... and said so: "XNU\'s log at" its physical address', f"XNU's log at {base + 0x3104000:#x}" in log)
+check('no XNU log shown at a boot with none kept', "XNU's log, from RAM" not in log and "panic" not in log)
 
 # ---- one byte wrong: refused, Android ----
 log = text('bad')
@@ -288,6 +326,20 @@ shown = log.split('kept from the boot before: ', 1)[-1].split('\n')[1:9]
 want = [f'line {i} of the boot before' for i in range(6, 13)] + ['XNU: the last words']
 check('the kept log: its size and its last 8 lines', 'kept from the boot before: ' + str(len(''.join(f'line {i} of the boot before\n' for i in range(1, 13)) + 'XNU: the last words')) + ' bytes\n' in log and shown == want)
 check('... then cleared, so that it is shown once', open(f'{w}/afterwdt.prev', 'rb').read()[:8] == bytes(8))
+xl = open(f'{w}/xlog.bin', 'rb').read()          # (its text and its binary lines)
+check(f"XNU's log from RAM: its end found though its counter says 0 ({len(xl)} bytes)", f"XNU's log, from RAM: {len(xl)} bytes (len 0)" in log)
+shown = log.split("XNU's log, its last lines:\n", 1)[-1].split('\n')[0:12]
+pshown = log.split("XNU's panic, from its log:\n", 1)[-1].split('\n')[:14]
+check("... its panic first, from its panic( on: 14 lines of text", "XNU's panic, from its log:" in log and
+      pshown == ['panic(cpu 0 caller 0xfffffff007414e80): Kernel data abort. at pc 0xfffffff0074c0de0, lr 0x1',
+                 '  x0:  0x0000000000000000 x1:  0x0000000000000001'] + [f'  regs {i}' for i in range(12)])
+check('... no partitions listed after the reset (they pushed the panic off the screen)', 'partitions' not in log)
+check('... its last 12 lines of text, the binary ones left out and said so',
+      shown == [f'xnu: line {i} of its console' for i in range(19, 31)] and '3 lines not text left out' in log)
+ptext = log.split("XNU's panic (pram):\n", 1)[-1].split('\n')[:14]
+check("XNU's panic from pram: from its panic( on, 14 lines", "XNU's panic (pram):" in log and
+      ptext == ['panic(cpu 0 caller 0xfffffff007123456): a test panic @sboot.c:1'] + [f'frame {i}' for i in range(13)])
+check('... then forgotten, so that it is shown once', open(f'{w}/afterwdt.sym', 'rb').read()[:8] == bytes(8))
 print('emutest_xnu: ALL OK' if ok else 'emutest_xnu: FAILED')
 sys.exit(0 if ok else 1)
 EOF

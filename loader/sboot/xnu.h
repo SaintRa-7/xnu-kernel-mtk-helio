@@ -36,7 +36,9 @@
 #define LC_UNIXTHREAD       0x5u
 
 #ifndef XNU_BOOT_ARGS
-#define XNU_BOOT_ARGS       "debug=0x8 serial=0 rd=md0 -v cpus=1"
+/* serial=3: the console also goes the serial way, which is what fills the kernel's loader_log (the log
+ * sboot rescues after the watchdog's reset); with no UART driver attached, nothing leaves the chip */
+#define XNU_BOOT_ARGS       "debug=0x8 serial=3 rd=md0 -v cpus=1"
 #endif
 #define BOOT_LINE_LENGTH    608
 
@@ -313,7 +315,10 @@ static void dt_begin(struct dt_writer *w, const char *name)
 		*(volatile uint32_t *)(w->counts[w->depth - 1] + 4) += 1;
 	}
 	w->counts[w->depth++] = w->cur;
-	*(volatile uint64_t *)w->cur = 0;
+	/* two words: a node starts only 4-aligned (properties are padded to 4), and with the MMU off a
+	 * misaligned 8-byte store faults -- on the A40 it did (2026-11-25), and S-Boot's handler reset it */
+	*(volatile uint32_t *)w->cur = 0;
+	*(volatile uint32_t *)(w->cur + 4) = 0;
 	w->cur += 8;
 	dt_prop_str(w, "name", name);
 }
@@ -508,9 +513,12 @@ static uint32_t dt_build(uint64_t dt_pa, uint64_t rd_pa, uint64_t rd_size, uint6
 	uint64_t gic_reg[4] = { SOC_GIC_DIST - SOC_IO_BASE, 0x1000, SOC_GIC_CPU - SOC_IO_BASE, 0x2000 };
 	dt_prop(&w, "reg", (uint64_t)gic_reg, sizeof(gic_reg));
 	dt_end(&w);
-	dt_begin(&w, "uart0");
-	dt_prop_str(&w, "device_type", "uart");
-	dt_prop_str(&w, "compatible", "samsung,exynos-uart");   /* no driver in this kernel yet: serial=0 */
+	/* Not named "uart0": XNU's serial_init() takes any node of that name for a PL011 (VMAPPLE_UART)
+	 * and would write PL011 settings into this Samsung UART, whatever the boot-args say. The kernel
+	 * has no driver for a Samsung UART yet; the node only says where it is. */
+	dt_begin(&w, "serial-exynos");
+	dt_prop_str(&w, "device_type", "serial-exynos");
+	dt_prop_str(&w, "compatible", "samsung,exynos-uart");
 	uint64_t uart_reg[2] = { SOC_UART0 - SOC_IO_BASE, 0x100 };
 	dt_prop(&w, "reg", (uint64_t)uart_reg, sizeof(uart_reg));
 	dt_end(&w);
@@ -522,6 +530,8 @@ static uint32_t dt_build(uint64_t dt_pa, uint64_t rd_pa, uint64_t rd_size, uint6
 /* ---- the whole way ---- */
 
 /* Returns only if XNU cannot be started; the caller then goes on to Android. */
+#include "xnulog.h"
+
 static void run_xnu(struct con *k, struct blk *disk, const struct gpt_info *g)
 {
 	struct payload p;
@@ -535,6 +545,9 @@ static void run_xnu(struct con *k, struct blk *disk, const struct gpt_info *g)
 	if (payload_read(k, disk, g, &p) != 0 || macho_load(k, &p, &entry_pa, &kernel_end) != 0) {
 		return;
 	}
+	/* where its log will be, for the boot after a reset (xnulog.h): now, while the kernel's file is
+	 * still whole in STAGE (dt_build uses STAGE as its scratch) */
+	xnulog_save(k, &p);
 	/* md0 after the kernel, then the device tree, then boot_args */
 	uint64_t rd_pa = kernel_end, rd_size = (p.ramdisk_size + XNU_PAGE - 1) & ~(XNU_PAGE - 1);
 	if (rd_pa + rd_size > XNU_STAGE) {

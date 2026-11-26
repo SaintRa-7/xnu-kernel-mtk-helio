@@ -1,0 +1,18 @@
+# QEMU's virt machine (-M virt,gic-version=2 -cpu cortex-a53), as sboot's "qemuxnu" board gives it to
+# XNU: for running the real kernel the way sboot starts it on the Galaxy A40 (loader/sboot/xnurun.sh),
+# with the A40's kind of core (Cortex-A53, ARMv8.0) and interrupt controller (a GICv2). Not a phone.
+name = "qemu-virt"
+description = "QEMU virt, GICv2, Cortex-A53 (sboot's test machine for the real kernel)"
+
+[platform]
+io_base = 0x04000000                # one window from the flash (0x04000000) over the GIC (0x08000000, at +64 MB:
+                                    # beyond 16 MB, as the A40's GIC is at +0x2301000) and the PL011 (0x09000000)
+io_size = 0x06000000
+gic = "v2"                          # virt,gic-version=2: a GICv2
+gic_dist = 0x08000000               # QEMU hw/arm/virt.c VIRT_GIC_DIST
+gic_cpu = 0x08010000                # ... VIRT_GIC_CPU
+uart0 = 0x09000000                  # ... VIRT_UART (a PL011; XNU gets "serial-exynos" and logs to RAM, as on the A40)
+cores = 8
+mpidr = [0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7]
+big_cores = []
+psci = "hvc"

@@ -58,7 +58,7 @@ With Volume Down held, sboot:
    the RAM and an empty NVRAM, `memory-map`, `pram`, `cpus` (the boot core `0x100` alone for now),
    and `arm-io` with the GIC-400 and the UART, from `soc/exynos7904.toml`.
 4. Fills **`boot_args`** (revision 2, XNU's text console on the panel; boot-args
-   `debug=0x8 serial=0 rd=md0 -v cpus=1`) and **jumps**, as `mtkloader`'s `jump_to_kernel` does.
+   `debug=0x8 serial=3 rd=md0 -v cpus=1`) and **jumps**, as `mtkloader`'s `jump_to_kernel` does.
 
 If anything is wrong (no payload, a bad sum, a bad Mach-O), sboot says so on the screen and starts
 Android.
@@ -136,7 +136,16 @@ loader/sboot/build.sh a40 BOOT.img OUT.img 37748736   # sboot for the A40, packe
 loader/sboot/build.sh qemu                            # the same code for QEMU's virt machine
 loader/sboot/emutest.sh                               # runs it in QEMU twice (key up, key held) and checks the log
 loader/sboot/emutest_xnu.sh                           # the way to XNU in QEMU: a stand-in Mach-O, boot_args, the device tree, the watchdog
+loader/sboot/xnurun.sh [SECS [PAYLOAD]]               # the REAL kernel (build/a40-payload) through sboot in QEMU, as a Cortex-A53 with a GICv2
 ```
+
+`xnurun.sh` builds sboot for the "qemuxnu" board (QEMU virt, `soc/qemu-virt.toml`: its own GIC, put more
+than 16 MB into the io window as the A40's is, XNU's 2 GB as on the A40, no watchdog) and shows sboot's
+log, the end of XNU's `loader_log` from RAM, and the last exceptions QEMU saw. It reproduced the A40's
+first two crashes off the phone (2026-11-26): `msr PAN` (ARMv8.1, the A40's cores are v8.0) and the
+GIC's offset taken for an address. With both fixed, the kernel boots there, and on the A40, as far as
+`/sbin/launchd` (the stand-in root is empty). Not covered: the A40's boot core is MPIDR 0x100, which
+QEMU's virt can't give with a GICv2; the real timer and caches.
 
 Build-time choices: `SBOOT_COUNTDOWN_MS` (a longer countdown, to photograph the screen),
 `SBOOT_PAYLOAD_PART`, `SBOOT_XNU_WDT_S` (the watchdog after the jump, 0 = off) and `SBOOT_WDT_HANG_S`

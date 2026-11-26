@@ -53,8 +53,20 @@ qemu)
 		-DWDT_BASE=0x93000000UL -DPMU_BASE=0x93100000UL -DWDT_CLK_HZ=26000000u)
 	SOC=exynos7904          # (the device tree XNU gets says the A40's chip: what the test checks)
 	;;
+qemuxnu)
+	# QEMU virt again, for the real kernel (loader/sboot/xnurun.sh): its own GIC and io window in the
+	# device tree (soc/qemu-virt.toml), XNU's 2 GB as on the A40, and room for a real payload (a 32 MiB
+	# tail of an 80 MiB disk: sboot wants the partition twice the tail)
+	DEFS=(-DFB_BASE=0xEC000000UL -DFB_PITCH=4320u -DFB_WIDTH=1080u -DFB_HEIGHT=2340u
+		-DKEY_CON=0x91000000UL -DKEY_DAT=0x91000004UL -DKEY_BIT=6 -DKEY_ACTIVE_LOW=1 -DTICKS_PER_MS=62500u
+		-DMMC_BASE=0x92000000UL -DSBOOT_RAMDISK_BASE=0xA0000000UL -DSBOOT_RAMDISK_BLOCKS=163840u
+		-DXNU_BASE=0x100000000ULL -DXNU_SIZE=0x80000000ULL
+		-DSBOOT_PAYLOAD_PART="\"xnupay\"" -DSBOOT_PAYLOAD_TAIL=0x2000000ULL
+		-DWDT_BASE=0x93000000UL -DPMU_BASE=0x93100000UL -DWDT_CLK_HZ=26000000u -DWDT_XNU_SECONDS=0u)
+	SOC=qemu-virt
+	;;
 *)
-	echo "build.sh: no sboot values for board \"$BOARD\" (a40, qemu)" >&2
+	echo "build.sh: no sboot values for board \"$BOARD\" (a40, qemu, qemuxnu)" >&2
 	exit 1
 	;;
 esac

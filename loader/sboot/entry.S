@@ -42,7 +42,26 @@ entry:
     add     x26, x25, x24               /* the room after it: the mover's place first */
     add     x1, x26, #SBOOT_CHAIN       /* the end of what was loaded: the stack's top */
     and     x1, x1, #~15
+    msr     spsel, #1                   /* (an exception to EL1 then finds this same stack) */
     mov     sp, x1
+
+    /*
+     * While sboot runs (at EL1, the A40's case): SCTLR_EL1.A on -- a misaligned access faults, as it
+     * does on the phone anyway with the MMU off, and now in QEMU too, which let the A40's first one
+     * through (2026-11-25) -- and VBAR_EL1 at our own vectors, which say where it happened. Both are
+     * put back (x27, x28) before Android; XNU sets its own.
+     */
+    mrs     x27, sctlr_el1
+    mrs     x28, vbar_el1
+    mrs     x1, CurrentEL
+    cmp     x1, #(1 << 2)
+    b.ne    3f
+    adr     x1, vectors
+    msr     vbar_el1, x1
+    orr     x1, x27, #0x2               /* A */
+    msr     sctlr_el1, x1
+    isb
+3:
 
     /* sboot_main(dtb, our address, Android's Image, its length, the room) */
     mov     x0, x19
@@ -52,8 +71,14 @@ entry:
     mov     x4, x26
     bl      sboot_main
 
-    /* Android: the mover to its place, then there */
-    adr     x1, mover
+    /* Android: S-Boot's settings back, the mover to its place, then there */
+    mrs     x1, CurrentEL
+    cmp     x1, #(1 << 2)
+    b.ne    5f
+    msr     sctlr_el1, x27
+    msr     vbar_el1, x28
+    isb
+5:  adr     x1, mover
     adr     x2, mover_end
     mov     x3, x26
 2:  ldr     x4, [x1], #8
@@ -90,12 +115,42 @@ jump_to_kernel:
     bic     x2, x2, #0x1                /* M: MMU off */
     bic     x2, x2, #0x4                /* C: data cache off */
     bic     x2, x2, #0x1000             /* I: instruction cache off */
+    bic     x2, x2, #0x2                /* A: as it was before sboot turned it on */
     msr     sctlr_el1, x2
     isb
     ic      iallu
     dsb     sy
     isb
     br      x16
+
+/*
+ * sboot's exception vectors: whatever the exception, sboot_fault(ESR, FAR, ELR, which vector, our
+ * address) shows it in red and lets the watchdog reset the phone. It never returns. (2 KB aligned
+ * within the binary: S-Boot has loaded it at 4 KB-aligned addresses each time.)
+ */
+    .balign 2048
+vectors:
+    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+    .balign 128
+    mov     x3, #\n
+    b       fault
+    .endr
+fault:
+    msr     daifset, #0xf
+    mrs     x0, esr_el1
+    mrs     x1, far_el1
+    mrs     x2, elr_el1
+    adr     x4, _start
+    ldr     x5, kernel_len
+    add     x5, x5, x4
+    add     x5, x5, #SBOOT_CHAIN        /* the room: where the RAM log is */
+    mov     x6, sp
+    sub     x6, x6, #1024               /* below whatever the fault left on the stack */
+    and     x6, x6, #~15
+    mov     sp, x6
+    bl      sboot_fault
+6:  wfe
+    b       6b
 
     .balign 8
 /* copied before it runs: nothing PC-relative outside itself */

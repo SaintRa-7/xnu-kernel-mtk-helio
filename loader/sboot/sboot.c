@@ -16,7 +16,8 @@
  *     so that a hang resets the phone and Android comes back. After the watchdog's reset there is no
  *     question: Android, whatever the keys say
  *   - the log of the boot before (prevlog.h): sboot's own, kept in RAM before the jump; its last lines
- *     at the next boot, if the RAM kept it across the reset
+ *     at the next boot, if the RAM kept it across the reset. And XNU's (xnulog.h): its loader_log, found
+ *     through the kernel's symbols, read from RAM after the reset
  *
  * The board's values come from build.sh (from devices/NAME/board.toml where it has them). MMU and
  * caches are off: all memory is device memory, every access aligned, no SIMD (-mgeneral-regs-only
@@ -565,6 +566,44 @@ static int ask(struct con *k)
 
 /* ---- from entry.S ---- */
 
+/*
+ * An exception in sboot (entry.S's vectors): what and where, in red at the bottom of the screen and at
+ * the end of the RAM log (kept for the next boot, prevlog.h), then the watchdog resets the phone in 20 s
+ * and, that being the watchdog's reset, Android starts. Before these vectors S-Boot's caught it and
+ * reset the phone without a word (2026-11-25, a misaligned store).
+ */
+void sboot_fault(uint64_t esr, uint64_t far, uint64_t elr, uint64_t which, uint64_t self, uint64_t room)
+{
+	struct con k = { .row = ROWS - 7, .col = 0, .colour = RED, .log = 0, .log_used = 0 };
+	char *log = (char *)(room + SBOOT_ROOM_LOG);
+
+	/* append to the RAM log, if it's there */
+	if (log[0] == 'S' && log[1] == 'B' && log[7] == 'G') {
+		k.log = log + 8;
+		while (k.log_used < SBOOT_LOG_SIZE - 9 && k.log[k.log_used] != 0) {
+			k.log_used++;
+		}
+	}
+	fill(k.row * CH, FB_HEIGHT - k.row * CH, BLACK);
+	k.colour = RED;
+	puts_(&k, "\nSBOOT FAULT (vector ");
+	dec(&k, which);
+	puts_(&k, ")\n ESR ");
+	hex(&k, esr);
+	puts_(&k, " FAR ");
+	hex(&k, far);
+	puts_(&k, "\n ELR ");
+	hex(&k, elr);
+	puts_(&k, " = sboot+");
+	hex(&k, elr - self);
+	putc_(&k, '\n');
+	k.colour = WHITE;
+	prevlog_save(&k);
+	wdt_arm(&k, 20);
+	for (;;) {
+	}
+}
+
 void sboot_main(uint64_t dtb, uint64_t self, uint64_t android, uint64_t android_len, uint64_t room)
 {
 	struct con k = { .row = 0, .col = 0, .colour = WHITE, .log = (char *)(room + SBOOT_ROOM_LOG), .log_used = 0 };
@@ -606,10 +645,13 @@ void sboot_main(uint64_t dtb, uint64_t self, uint64_t android, uint64_t android_
 	putc_(&k, '\n');
 	int after_watchdog = wdt_report(&k);
 	prevlog_show(&k);
+	xnulog_show(&k);                    /* XNU's own last lines, if one was started before this reset */
 	struct mmc m;
 	struct blk disk;
 	struct gpt_info g;
-	int have_disk = storage_open(&k, &m, &disk, &g);
+	/* after the watchdog's reset there is no question and no payload: the disk isn't needed, and its
+	 * lines (the partitions: 13 of them) would push XNU's panic off the top of the A40's screen */
+	int have_disk = after_watchdog ? 0 : storage_open(&k, &m, &disk, &g);
 	putc_(&k, '\n');
 
 	if (after_watchdog) {
