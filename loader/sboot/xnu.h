@@ -129,7 +129,9 @@ static uint64_t fletcher64(uint64_t at, uint64_t words)
 
 struct payload {
 	uint64_t kernel, kernel_size;           /* in STAGE */
-	uint64_t ramdisk, ramdisk_size;
+	uint64_t ramdisk, ramdisk_size;         /* md0, the root */
+	uint64_t ramdisk1, ramdisk1_size;       /* md1: a second image for user space to mount (none: 0) */
+	uint64_t cmdline, cmdline_size;         /* boot-args of the payload's own, instead of XNU_BOOT_ARGS (none: 0) */
 };
 
 /* Read it from the partition's tail into STAGE, check it, find its entries. 0 on success. */
@@ -139,8 +141,8 @@ static int payload_read(struct con *k, struct blk *disk, const struct gpt_info *
 	const struct gpt_part *part = gpt_find(g, SBOOT_PAYLOAD_PART);
 	const uint64_t tail_blocks = SBOOT_PAYLOAD_TAIL / 512;
 
-	p->kernel = p->ramdisk = 0;
-	p->kernel_size = p->ramdisk_size = 0;
+	p->kernel = p->ramdisk = p->ramdisk1 = p->cmdline = 0;
+	p->kernel_size = p->ramdisk_size = p->ramdisk1_size = p->cmdline_size = 0;
 	puts_(k, "payload: ");
 	if (!part) {
 		line(k, RED, "no partition " SBOOT_PAYLOAD_PART "\n");
@@ -194,6 +196,15 @@ static int payload_read(struct con *k, struct blk *disk, const struct gpt_info *
 		} else if (name_is(e, "ramdisk")) {
 			p->ramdisk = data;
 			p->ramdisk_size = n;
+		} else if (name_is(e, "ramdisk1")) {
+			p->ramdisk1 = data;
+			p->ramdisk1_size = n;
+		} else if (name_is(e, "cmdline")) {
+			/* mkpayload.py --cmdline: NUL-ended; one that is not, or too long, is not taken */
+			if (n >= 2 && n <= BOOT_LINE_LENGTH && *(volatile const uint8_t *)(data + n - 1) == 0) {
+				p->cmdline = data;
+				p->cmdline_size = n;
+			}
 		}
 		e = data + ((n + 15) & ~15ULL);
 	}
@@ -393,7 +404,8 @@ static void nvram_image(uint64_t image)
 	*(volatile uint32_t *)(image + 16) = (hi << 16) | lo;
 }
 
-static uint32_t dt_build(uint64_t dt_pa, uint64_t rd_pa, uint64_t rd_size, uint64_t scratch)
+static uint32_t dt_build(uint64_t dt_pa, uint64_t rd_pa, uint64_t rd_size, uint64_t rd1_pa, uint64_t rd1_size,
+    uint64_t scratch)
 {
 	struct dt_writer w = { .base = dt_pa, .cur = dt_pa, .depth = 0 };
 	uint64_t cntfrq = TICKS_PER_MS * 1000ULL;
@@ -453,6 +465,10 @@ static uint32_t dt_build(uint64_t dt_pa, uint64_t rd_pa, uint64_t rd_size, uint6
 	if (rd_size != 0) {
 		uint64_t rd_reg[2] = { rd_pa, rd_size };
 		dt_prop(&w, "RAMDisk", (uint64_t)rd_reg, sizeof(rd_reg));    /* md0: the root */
+	}
+	if (rd1_size != 0) {
+		uint64_t rd1_reg[2] = { rd1_pa, rd1_size };
+		dt_prop(&w, "RAMDisk1", (uint64_t)rd1_reg, sizeof(rd1_reg)); /* md1 (kernel/patches/0003-iokit) */
 	}
 	dt_end(&w);
 	dt_end(&w);
@@ -559,8 +575,18 @@ static void run_xnu(struct con *k, struct blk *disk, const struct gpt_info *g)
 		zero_mem(rd_pa, rd_size);
 		copy_mem(rd_pa, p.ramdisk, p.ramdisk_size);
 	}
-	uint64_t dt_pa = rd_pa + rd_size;
-	uint32_t dt_len = dt_build(dt_pa, rd_pa, rd_size, XNU_STAGE);
+	/* md1, the payload's "ramdisk1", right after md0 (also from higher up in STAGE) */
+	uint64_t rd1_pa = rd_pa + rd_size, rd1_size = (p.ramdisk1_size + XNU_PAGE - 1) & ~(XNU_PAGE - 1);
+	if (rd1_pa + rd1_size > XNU_STAGE) {
+		line(k, RED, "the second image does not fit below the payload\n");
+		return;
+	}
+	if (rd1_size) {
+		zero_mem(rd1_pa, rd1_size);
+		copy_mem(rd1_pa, p.ramdisk1, p.ramdisk1_size);
+	}
+	uint64_t dt_pa = rd1_pa + rd1_size;
+	uint32_t dt_len = dt_build(dt_pa, rd_pa, rd_size, rd1_pa, rd1_size, XNU_STAGE);
 	uint64_t ba_pa = (dt_pa + dt_len + XNU_PAGE - 1) & ~(XNU_PAGE - 1);
 
 	struct boot_args *ba = (struct boot_args *)ba_pa;
@@ -580,17 +606,29 @@ static void run_xnu(struct con *k, struct blk *disk, const struct gpt_info *g)
 	ba->video.v_width = FB_WIDTH;
 	ba->video.v_height = FB_HEIGHT;
 	ba->video.v_depth = 32;
-	copy_mem((uint64_t)ba->commandLine, (uint64_t)XNU_BOOT_ARGS, sizeof(XNU_BOOT_ARGS));
+	/* the payload's own boot-args when it has them (mkpayload.py --cmdline), so that they change with the
+	 * payload in the partition's tail rather than with sboot in boot; else the ones built in */
+	if (p.cmdline_size) {
+		copy_mem((uint64_t)ba->commandLine, p.cmdline, p.cmdline_size);
+	} else {
+		copy_mem((uint64_t)ba->commandLine, (uint64_t)XNU_BOOT_ARGS, sizeof(XNU_BOOT_ARGS));
+	}
 
 	puts_(k, "kernel entry ");
 	hex(k, entry_pa);
 	puts_(k, ", md0 ");
 	dec(k, p.ramdisk_size >> 10);
+	if (p.ramdisk1_size) {
+		puts_(k, " KB, md1 ");
+		dec(k, p.ramdisk1_size >> 10);
+	}
 	puts_(k, " KB\ndevice tree ");
 	dec(k, dt_len);
 	puts_(k, " bytes, boot_args ");
 	hex(k, ba_pa);
-	puts_(k, "\nboot-args: " XNU_BOOT_ARGS "\n");
+	puts_(k, p.cmdline_size ? "\nboot-args (the payload's): " : "\nboot-args: ");
+	puts_(k, ba->commandLine);
+	putc_(k, '\n');
 	wdt_arm(k, WDT_XNU_SECONDS);           /* from here on a hang resets the phone (wdt.h) */
 	line(k, GREEN, "Jumping to XNU\n");
 	wait_ms(2000);
