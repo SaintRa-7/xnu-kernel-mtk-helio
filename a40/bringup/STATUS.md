@@ -59,3 +59,46 @@ flashed from TWRP with read-back, the original image kept, only with the owner's
 
 Also open: the kept-log screen overflows and hides the panic's first lines (sboot's `xnulog.h`); touch
 (Zinitix ZT7548), keys, the other cores (PSCI), speed.
+
+## What works and what will not (2026-11-27)
+
+The repo's drivers are mostly MediaTek's (`mtk_*`: Wi-Fi, Bluetooth, camera, GPU glue, battery, keys, eMMC);
+the A40 is an Exynos and reuses only the generic parts (kernel, console, APFS, user space, framebuffer).
+
+**Works on the A40 now (seen on the phone):** sboot in front of CherishOS (Volume Down for XNU); XNU's VM,
+IOKit, BSD, scheduler, timer, GICv2; the panel as XNU's console (its 1125x2436 screen scaled to 1080x2340);
+a process 1 with system calls; the watchdog fed and its return to Android; the kept log after a reset.
+
+**Works in QEMU on the A40's CPU, waits for storage on the phone:** Apple's launchd and 59 processes,
+SpringBoard and the home screen drawn by the CPU, in the same 2 GB window (~1.6 GB free). Opening apps
+not tried (no input in QEMU).
+
+| Should be doable (new work) | Needs | Difficulty |
+| --- | --- | --- |
+| microSD as the system's disk | SPEEDY/PMIC for the card's power, a read-only SD driver | medium: **the blocker now** |
+| Touch (Zinitix ZT7548, I2C_4) | a new driver | medium |
+| Buttons (Vol±, Power: GPA1 5/6/7) | a small GPIO driver | easy |
+| The other cores (6× A53, 2× A73) | PSCI with the A40's MPIDRs (boot core `0x100`) | medium |
+| Battery level | S2MU106 fuel gauge / PMIC | medium |
+| Brightness | panel or PMIC | medium |
+| USB (network, log) | DWC3 | medium-hard |
+| Vibration | PMIC or GPIO | easy once the PMIC works |
+| Kept-log screen not hiding the panic | sboot `xnulog.h` | easy, needs a `boot` flash |
+
+| Possible but hard | Why |
+| --- | --- |
+| GPU (Mali-G71 MP2) | the repo's Mesa/panfrost path is for the G52; G71 is first-generation Bifrost |
+| Audio (ABOX DSP + codec) | Samsung's DSP firmware path; the MediaTek audio code does not apply |
+| Charging | S2MU106 charger driver; until then XNU runs on the battery |
+| Sensors | one driver each, behind Samsung's sensor hub |
+
+| No realistic path | Why |
+| --- | --- |
+| Wi-Fi / Bluetooth | Samsung SCSC: no driver in any XNU port, closed firmware protocol |
+| Mobile network, calls, SMS | Shannon modem, closed |
+| Camera | Samsung ISP and sensors; the camera code is MediaTek's |
+| Fingerprint | Samsung's secure sensor |
+| Apple services (iCloud, App Store sign-in, iMessage), Face ID / Touch ID | not on hardware that is not Apple's |
+
+A realistic aim: the iOS home and lock screen on the phone, with touch and buttons, from the microSD card, on
+all eight cores; no Wi-Fi, network or camera.
