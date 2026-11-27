@@ -23,6 +23,7 @@
 #include <arm64/psci_smp.h>
 #include <arm64/proc_reg.h>
 #include <pexpert/pexpert.h>
+#include <pexpert/device_tree.h>
 #include <pexpert/arm64/board_config.h>
 #include <vm/vm_page.h>
 #include <vm/vm_compressor.h>
@@ -520,6 +521,80 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, loader_stop_poll_init);
 static thread_call_t hv_wdt_call;
 static uint32_t hv_wdt_enabled;
 
+/*
+ * The Galaxy A40's watchdog (Exynos, loader/sboot/wdt.h): sboot arms it before the jump, so that an XNU
+ * that hangs or panics resets the phone and sboot starts Android with XNU's log. A healthy kernel feeds it
+ * here, every HV_WDT_PET_SECONDS, but only for boot-arg wdt_secs seconds (default EXYNOS_WDT_FEED_SECS;
+ * 0: for as long as the kernel runs). Then it is left to run out and the phone comes back to Android by
+ * itself, as a run on the MediaTek phones ends after XNU_SECS. A panic or a hang stops the timer, and
+ * with it the feeding, as before.
+ *
+ * Its address is the A40's own (soc/exynos7904.toml, "watchdog"); the board schema has no key for an
+ * Exynos block yet, so the board is told by /chosen/darwin-board.
+ */
+#define EXYNOS_WDT_A40          0x10060000u
+#define EXYNOS_WDT_FEED_SECS    600
+#define EXYNOS_WTCON            0x0u
+#define EXYNOS_WTDAT            0x4u
+#define EXYNOS_WTCNT            0x8u
+#define EXYNOS_WTCON_ENABLE     (1u << 5)
+
+static vm_offset_t exynos_wdt;          /* mapped, or 0: not an A40, or the watchdog is off */
+static uint32_t exynos_wdt_secs = EXYNOS_WDT_FEED_SECS;
+static uint64_t exynos_wdt_until;       /* mach_absolute_time() after which it is no longer fed; 0: never */
+
+extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+
+static bool
+exynos_wdt_board_is_a40(void)
+{
+	DTEntry chosen;
+	const void *value;
+	unsigned int size;
+
+	return SecureDTLookupEntry(NULL, "/chosen", &chosen) == kSuccess &&
+	       SecureDTGetProperty(chosen, "darwin-board", &value, &size) == kSuccess &&
+	       size == sizeof("a40") && memcmp(value, "a40", sizeof("a40")) == 0;
+}
+
+static void
+exynos_wdt_init(void)
+{
+	uint64_t interval;
+
+	if (!exynos_wdt_board_is_a40()) {
+		return;
+	}
+	PE_parse_boot_argn("wdt_secs", &exynos_wdt_secs, sizeof(exynos_wdt_secs));
+	exynos_wdt = ml_io_map(EXYNOS_WDT_A40, PAGE_SIZE);
+	if (!(*(volatile uint32_t *)(exynos_wdt + EXYNOS_WTCON) & EXYNOS_WTCON_ENABLE)) {
+		printf("watchdog: off (sboot left it so): not fed\n");
+		exynos_wdt = 0;
+		return;
+	}
+	if (exynos_wdt_secs != 0) {
+		nanoseconds_to_absolutetime((uint64_t)exynos_wdt_secs * NSEC_PER_SEC, &interval);
+		exynos_wdt_until = mach_absolute_time() + interval;
+		printf("watchdog: fed for %u s, then the phone goes back to Android (boot-arg wdt_secs)\n", exynos_wdt_secs);
+	} else {
+		printf("watchdog: fed for as long as the kernel runs (wdt_secs=0)\n");
+	}
+}
+
+static void
+exynos_wdt_feed(void)
+{
+	if (exynos_wdt == 0) {
+		return;
+	}
+	if (exynos_wdt_until != 0 && mach_absolute_time() > exynos_wdt_until) {
+		printf("watchdog: %u s are up: no longer fed, the phone resets within a minute\n", exynos_wdt_secs);
+		exynos_wdt = 0;
+		return;
+	}
+	*(volatile uint32_t *)(exynos_wdt + EXYNOS_WTCNT) = *(volatile uint32_t *)(exynos_wdt + EXYNOS_WTDAT);
+}
+
 #define MEMORY_REPORT_BEATS     6               /* a line about memory every so many heartbeats */
 
 extern unsigned int memorystatus_available_pages, memorystatus_available_pages_critical,
@@ -580,6 +655,7 @@ hv_wdt_pet(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 		__asm__ volatile ("smc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3) : :
 		    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17");
 	}
+	exynos_wdt_feed();
 	if (++loader_live.heartbeat % MEMORY_REPORT_BEATS == 0) {
 		memory_report();
 	}
@@ -593,6 +669,7 @@ static void
 hv_wdt_pet_init(void)
 {
 	PE_parse_boot_argn("hv_wdt_pet", &hv_wdt_enabled, sizeof(hv_wdt_enabled));
+	exynos_wdt_init();
 	hv_wdt_call = thread_call_allocate(hv_wdt_pet, NULL);
 	hv_wdt_pet(NULL, NULL);
 }
