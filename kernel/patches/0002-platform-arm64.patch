@@ -1071,10 +1071,33 @@ diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
  }
  
  /**
+@@ -270,8 +278,15 @@ static inline void
+ _cnputs(char *c, int size, bool poll)
+ {
+ 	extern int disableConsoleOutput;
++	extern bool hakios_panel_is_console;
+ 
+ 	if (disableConsoleOutput) {
++		/* HakiOS: the window server has the panel and the text console is paused: loader_log keeps it all */
++		if (pe_serial_is_loader_log && !hakios_panel_is_console) {
++			for (int i = 0; i < size; i++) {
++				loader_log_putc(c[i]);
++			}
++		}
+ 		return;
+ 	}
+ 
 diff --git a/osfmk/console/serial_general.c b/osfmk/console/serial_general.c
 --- a/osfmk/console/serial_general.c
 +++ b/osfmk/console/serial_general.c
-@@ -114,9 +114,15 @@ int
+@@ -110,13 +110,25 @@ switch_to_video_console(void)
+ 	return old_cons_ops;
+ }
+ 
++/* HakiOS: the panel is the console until the window server takes it (MiniIOMobileFramebuffer) */
++bool hakios_panel_is_console = true;
++
+ int
  switch_to_serial_console(void)
  {
  	extern bool serial_console_enabled;
@@ -1085,7 +1108,10 @@ diff --git a/osfmk/console/serial_general.c b/osfmk/console/serial_general.c
 +	/*
 +	 * HakiOS: a "serial port" that is only loader_log (pexpert/arm/pe_serial.c, the Galaxy A40) is
 +	 * not a console anyone can read while the kernel runs: the panel stays the console, and
-+	 * _cnputc() copies what it prints into loader_log.
++	 * _cnputc() copies what it prints into loader_log. Once the window server has the panel
++	 * (MiniIOMobileFramebuffer clears hakios_panel_is_console) the text console is paused instead
++	 * and _cnputs() keeps the copy going. (Never a switch here: cons_ops_index is read-only once
++	 * the kernel is locked down.)
 +	 */
 +	if (serial_console_enabled && !pe_serial_is_loader_log) {
  		cons_ops_index = SERIAL_CONS_OPS;

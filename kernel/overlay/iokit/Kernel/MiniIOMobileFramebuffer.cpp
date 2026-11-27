@@ -34,6 +34,8 @@
 extern "C" {
 #include <console/video_console.h>
 extern struct vc_info vinfo;            /* the boot framebuffer, as the text console knows it */
+extern "C" bool pe_serial_is_loader_log;        /* pexpert/arm/pe_serial.c: the A40's console */
+extern "C" bool hakios_panel_is_console;        /* osfmk/console/serial_general.c */
 }
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -1419,6 +1421,17 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 				/* the first picture: the kernel's text console must stop drawing over it */
 				fGraphics = true;
 				PE_initialize_console(NULL, kPEGraphicsMode);
+				if (pe_serial_is_loader_log) {
+					/*
+					 * The Galaxy A40: the panel was the console (its only "serial port" is loader_log,
+					 * osfmk/console/serial_general.c). From now on it is the window server's: the
+					 * text console pauses, and what it would have drawn goes to loader_log alone
+					 * (serial_console.c, _cnputs). Not PE_initialize_console(): its switch to the
+					 * serial console writes cons_ops_index, read-only by now.
+					 */
+					hakios_panel_is_console = false;
+					initialize_screen(NULL, kPEDisableScreen);
+				}
 			}
 			drawLayer(s, src, dst);
 			if (layer == 0) {
