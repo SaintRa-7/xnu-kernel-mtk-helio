@@ -1046,6 +1046,51 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  
  #if !VMAPPLE
  	MOV64   x1, SCTLR_EL1_DEFAULT
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -242,6 +242,9 @@ get_cons_ops_index(void)
+  * @param poll Whether or not this call should poll instead of going to sleep
+  *             waiting for an interrupt when the hardware device isn't ready
+  */
++extern bool pe_serial_is_loader_log;   /* pexpert/arm/pe_serial.c */
++extern void loader_log_putc(char c);   /* osfmk/arm64/loader_return.c */
++
+ static inline void
+ _cnputc(char c, bool poll)
+ {
+@@ -255,6 +258,11 @@ _cnputc(char c, bool poll)
+ 	}
+ 
+ 	cons_ops[idx].putc(c, poll);
++
++	/* HakiOS: the panel is the console, loader_log keeps a copy (serial_general.c) */
++	if (pe_serial_is_loader_log && idx != SERIAL_CONS_OPS && c != '\r') {
++		loader_log_putc(c);
++	}
+ }
+ 
+ /**
+diff --git a/osfmk/console/serial_general.c b/osfmk/console/serial_general.c
+--- a/osfmk/console/serial_general.c
++++ b/osfmk/console/serial_general.c
+@@ -114,9 +114,15 @@ int
+ switch_to_serial_console(void)
+ {
+ 	extern bool serial_console_enabled;
++	extern bool pe_serial_is_loader_log;
+ 	int old_cons_ops = cons_ops_index;
+ 
+-	if (serial_console_enabled) {
++	/*
++	 * HakiOS: a "serial port" that is only loader_log (pexpert/arm/pe_serial.c, the Galaxy A40) is
++	 * not a console anyone can read while the kernel runs: the panel stays the console, and
++	 * _cnputc() copies what it prints into loader_log.
++	 */
++	if (serial_console_enabled && !pe_serial_is_loader_log) {
+ 		cons_ops_index = SERIAL_CONS_OPS;
+ 	}
+ 
 diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
 --- a/osfmk/console/video_console.c
 +++ b/osfmk/console/video_console.c
