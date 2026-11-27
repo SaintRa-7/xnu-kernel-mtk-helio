@@ -93,3 +93,5 @@ These come off your own phone and never go in the repository:
 - a backup of `boot` (and `dtb`, `dtbo`, `recovery`, `vbmeta`)
 - the touch firmware, if the controller needs one uploaded
 - the stock firmware for an Odin restore (`A405FNXXU4CWC3`)
+
+Where the port stands, what was seen on the phone and what comes next: [bringup/STATUS.md](bringup/STATUS.md).
