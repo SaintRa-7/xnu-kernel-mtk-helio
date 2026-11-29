@@ -39,7 +39,7 @@ The slot, from Samsung's A40 kernel (`exynos7885.dts`, `exynos7904-a40_common.dt
 | pins | gpf4-0..5 (pinctrl FSYS `0x13430000`, bank `+0x060`), function 2 |
 | card detect | gpa0-7 (alive pinctrl `0x11CB0000`, bank `+0x040`, DAT `+0x044`), low = card in |
 | timing | CLKSEL (`+0xa8`) `0x03020000` (sdr-timing `<3 0 2 0>`), fifo-depth 0x40 |
-| **power** | **S2MPU08 LDO35 = vmmc** (L35CTRL `0x4F`), **LDO2 = vqmmc** (L2CTRL1/2 `0x2D/0x2E`), enable bits [7:6]; neither always-on |
+| **power** (off after S-Boot; on through ACPM, see 2026-11-29 below) | **S2MPU08 LDO35 = vmmc** (L35CTRL `0x4F`), **LDO2 = vqmmc** (L2CTRL1/2 `0x2D/0x2E`), enable bits [7:6]; neither always-on |
 | PMIC bus | SPEEDY `0x11CE0000` (CTRL `0x000`, FIFO_CTRL `0x004`, CMD `0x008`, INT_STATUS `0x010`, FIFO_STATUS `0x030`, TX `0x034`, RX `0x038`, TIMEOUT `0x048`); Linux: `drivers/i2c/busses/i2c-speedy.c`, `drivers/mfd/s2mpu08_core.c`, `include/linux/mfd/samsung/s2mpu08.h` |
 
 Probes on the phone (test kernels, read only, `tools/a40/sdprobe2.py`):
@@ -102,3 +102,32 @@ not tried (no input in QEMU).
 
 A realistic aim: the iOS home and lock screen on the phone, with touch and buttons, from the microSD card, on
 all eight cores; no Wi-Fi, network or camera.
+
+## 2026-11-29: the microSD card read from XNU
+
+The card's supplies are **off** after S-Boot: S2MPU08 LDO35 (vmmc) `0x4F` = `30` and LDO2 (vqmmc) `0x2D` = `00`
+(enable bits [7:6] clear; voltage 1.8 V + step × 25 mV). That is why the card did not answer.
+
+The PMIC is reached **only through ACPM** (Samsung's power firmware, which owns SPEEDY for the DVFS rails):
+`s2mpu08_read_reg()` → `exynos_acpm_read_reg()`. Never drive SPEEDY from the AP. The protocol, as XNU now uses
+it (`tools/a40/acpmprobe3.py`, `sdpower.py`; Linux: `drivers/soc/samsung/acpm/acpm_ipc.c`, `acpm_mfd.c`):
+
+| | |
+| --- | --- |
+| APM SRAM | `0x02052000` (+`0x1B000`); `initdata` at `+0x4B80`: word 2 = channel table offset, word 6 = AP channels (8) |
+| channel table entry | 18 words: id, field, owner, type, `channel_info` (rx_rear, rx_front, rx_base, rx_indr_*, tx_rear, tx_front, tx_base, q_len, q_elem_size, ...), ap_poll |
+| PMIC channel | id 2 (type 1, poll 1, 5 × 16 bytes); the AP sends into the channel's rx_* queue, replies come in tx_* |
+| mailbox | AP2APM `0x11C40000`: `INTGR0` (+0x08) = `(1 << id) << 16` rings APM; `INTCR1` (+0x20) clears its reply |
+| command | word 0 = `type << 8 | reg | seq << 16`; word 1 = func (0 read, 1 write) `| value << 8`; reply: value bits 15:8, return bits 31:24 |
+| buses | type 0 = TOP (revision at `0x00`: **4**), type 1 = PMIC (the LDOs) |
+
+Revision 4, so the LDO35/LDO36 work-around of revision 0 (registers `0x75`, `0xFF`) does not apply.
+
+Seen on the phone (test kernel, owner's yes): LDO2 `0x2D` `00 → F0` and LDO35 `0x4F` `30 → F0` (on, 3.0 V, read
+back, ret 0), then dwmmc2 from its reset state (PWREN, CLKDIV `0xFF`, CLKSEL `0x03020000`, 1-bit):
+CMD8 → `1aa`, ACMD41 ready after 8 (OCR `c0ff8000`, SDHC), CID maker `03` "SD128", CSD v2 122000 MB, RCA `5048`,
+CMD7, **CMD17 sector 0: `55aa`, partition 1 type `0b` from sector 32768, 121992 MB** -- the same as Linux reads.
+Nothing written to the card. S-Boot switches both LDOs off again at every boot.
+
+Next for the card: a real XNU driver (4-bit bus, a faster clock, multi-block reads), a block map of Apple's
+images stored as files on the FAT32 card, and a block device over it for `root_apfs=`.
