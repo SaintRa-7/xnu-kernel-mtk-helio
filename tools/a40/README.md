@@ -26,3 +26,4 @@ python3 tools/a40/fb2png.py ~/hakios/qemu-sys/run/fb.raw screen.png
 ```
 | `acpmprobe3.py` | read-only: S2MPU08 registers through ACPM (Samsung's power firmware), the way Linux's `acpm_mfd.c` does: TOP revision, LDO35, LDO2, LDO36 |
 | `sdpower.py` | the card's supplies on through ACPM (LDO2 `0x2D`, LDO35 `0x4F` → `F0`, read back), then `sdprobe2.py`'s bring-up and a read of sector 0: the card read from XNU on 2026-11-29 |
+| `sdtest-build.py` | makes a **test** kernel of the SD driver: applied to the tree's `bsd/dev/a40_sdcard.c` (never the repo's), the self-test on without a boot-arg and a stop after it, so that its lines are the last of XNU's log and sboot shows them large after the watchdog's reset. Build, payload, then copy the repo's file back into the tree |
