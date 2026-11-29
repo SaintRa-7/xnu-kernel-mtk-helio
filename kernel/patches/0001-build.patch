@@ -61,7 +61,7 @@ diff --git a/bsd/conf/Makefile.arm64 b/bsd/conf/Makefile.arm64
 diff --git a/bsd/conf/files b/bsd/conf/files
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -109,6 +109,35 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+@@ -109,6 +109,37 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
  bsd/dev/unix_startup.c			standard
  
  bsd/dev/monotonic.c optional monotonic
@@ -90,6 +90,8 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 +bsd/dev/hakios_fbgrab.c	standard
 +bsd/dev/hakios_image.c		standard
 +bsd/dev/hakios_virtio_blk.c	standard
++bsd/dev/exynos_acpm.c		standard
++bsd/dev/a40_sdcard.c		standard
 +bsd/dev/hakios_sparse.c	standard
 +bsd/dev/hakios_apfs_check.c	optional apfs
 +bsd/dev/hakios_sta.c		standard
@@ -97,7 +99,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  bsd/dev/dev_perfmon.c optional config_perfmon
  
  bsd/libkern/crc32.c			standard
-@@ -155,6 +184,14 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+@@ -155,6 +186,14 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
  bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
@@ -112,7 +114,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  
  bsd/miscfs/routefs/routefs_ops.c	optional routefs
  
-@@ -361,6 +398,7 @@ bsd/security/audit/audit_syscalls.c		standard
+@@ -361,6 +400,7 @@ bsd/security/audit/audit_syscalls.c		standard
  bsd/security/audit/audit_worker.c		optional config_audit
  
  bsd/pthread/pthread_shims.c		standard
@@ -120,7 +122,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  bsd/pthread/pthread_priority.c		standard
  bsd/pthread/pthread_workqueue.c		standard
  
-@@ -383,6 +421,7 @@ bsd/kern/kern_debug.c			standard
+@@ -383,6 +423,7 @@ bsd/kern/kern_debug.c			standard
  bsd/kern/kern_symfile.c			standard
  bsd/kern/kern_descrip.c			standard
  bsd/kern/kern_guarded.c			standard
