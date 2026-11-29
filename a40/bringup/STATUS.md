@@ -131,3 +131,16 @@ Nothing written to the card. S-Boot switches both LDOs off again at every boot.
 
 Next for the card: a real XNU driver (4-bit bus, a faster clock, multi-block reads), a block map of Apple's
 images stored as files on the FAT32 card, and a block device over it for `root_apfs=`.
+
+## 2026-11-29: the SD driver (`4219e43`)
+
+`bsd/dev/exynos_acpm.c` (the PMIC through ACPM) and `bsd/dev/a40_sdcard.c`: on the A40 the card's LDOs on,
+the card up, 4-bit, the fastest divider that reads right, CMD17/CMD18 polled; `/dev/sdcard0`, read only.
+Boot-args `sdcard=0` (off), `sdcard_test=1` (a self-test at start).
+
+On the phone (test build: self-test on, stop after it): **SanDisk SD128, 122000 MB, SDHC/SDXC, 4-bit, divider 2;
+FAT32 from 32768 ("BSD  4.4"); 32 MB in 2.9 s = 11.1 MB/s, 0 retries.**
+
+Next: Apple's images as files on the card (free space only, with the owner's yes) and a block device over
+their blocks for `root_apfs=`; the new sboot into `boot` (with the owner's yes) so that the payload's
+boot-args reach the kernel.
