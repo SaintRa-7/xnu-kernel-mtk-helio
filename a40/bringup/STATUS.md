@@ -148,3 +148,5 @@ boot-args reach the kernel.
 Small things seen on 2026-11-29: in the kept log (not on the panel) `board: a40 ...` is there twice, most
 likely the same line through both of loader_log's ways in (the console's copy and the kernel's own);
 harmless, to tidy.
+
+Next, the system on the card: [SDCARD_PLAN.md](SDCARD_PLAN.md).
