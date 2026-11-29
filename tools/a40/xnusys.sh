@@ -1,5 +1,5 @@
 #!/bin/bash
-# The real iOS 16.5 system in QEMU as the A40 would start it: sboot (qemuxnu) -> XNU on a Cortex-A53, md0 =
+# The real system (20F66) in QEMU as the A40 would start it: sboot (qemuxnu) -> XNU on a Cortex-A53, md0 =
 # the boot volume (flashboot.apfs, stage0), md1 = /hakios (root.apfs), the payload's own boot-args, and Apple's
 # images on a virtio disk in the phone's "darwin" layout (mkdarwin.py), root_apfs=rvblk0.
 #   xnusys.sh SECS [EXTRA BOOT-ARGS]
