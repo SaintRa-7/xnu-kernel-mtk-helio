@@ -100,7 +100,7 @@ not tried (no input in QEMU).
 | Fingerprint | Samsung's secure sensor |
 | Apple services (iCloud, App Store sign-in, iMessage), Face ID / Touch ID | not on hardware that is not Apple's |
 
-A realistic aim: the iOS home and lock screen on the phone, with touch and buttons, from the microSD card, on
+A realistic aim: the system's home and lock screen on the phone, with touch and buttons, from the microSD card, on
 all eight cores; no Wi-Fi, network or camera.
 
 ## 2026-11-29: the microSD card read from XNU
