@@ -144,3 +144,7 @@ FAT32 from 32768 ("BSD  4.4"); 32 MB in 2.9 s = 11.1 MB/s, 0 retries.**
 Next: Apple's images as files on the card (free space only, with the owner's yes) and a block device over
 their blocks for `root_apfs=`; the new sboot into `boot` (with the owner's yes) so that the payload's
 boot-args reach the kernel.
+
+Small things seen on 2026-11-29: in the kept log (not on the panel) `board: a40 ...` is there twice, most
+likely the same line through both of loader_log's ways in (the console's copy and the kernel's own);
+harmless, to tidy.
