@@ -24,3 +24,5 @@ python3 tools/a40/mkdarwin.py $PWD ~/hakios/qemu-sys/darwin.img system/rootfs.dm
 tools/a40/xnusys.sh 540        # 9 min: the home screen; ~/hakios/qemu-sys/run/fb.raw, xnu.txt
 python3 tools/a40/fb2png.py ~/hakios/qemu-sys/run/fb.raw screen.png
 ```
+| `acpmprobe3.py` | read-only: S2MPU08 registers through ACPM (Samsung's power firmware), the way Linux's `acpm_mfd.c` does: TOP revision, LDO35, LDO2, LDO36 |
+| `sdpower.py` | the card's supplies on through ACPM (LDO2 `0x2D`, LDO35 `0x4F` → `F0`, read back), then `sdprobe2.py`'s bring-up and a read of sector 0: the card read from XNU on 2026-11-29 |
